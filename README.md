@@ -5,7 +5,7 @@ This Unity project places AIVA's complete liquid chamber in an Android ARCore sc
 ## Current milestone
 
 - Android-only Unity project using AR Foundation and Google ARCore.
-- Loads the existing `AIVA.vrm` model at runtime.
+- Loads the existing `Grace.vrm` model at runtime.
 - Procedural transparent chamber, liquid, illuminated rings, and bubbles.
 - Tap a detected floor to place or move the chamber.
 - AIVA gently floats and has initial **Wave** and **Turn** actions.
@@ -35,7 +35,7 @@ The app subscribes to the same response topic as the WebUI. The mouth movement f
 
 ## Project layout
 
-- `Assets/StreamingAssets/AIVA.vrm`: AIVA's runtime model.
+- `Assets/StreamingAssets/Grace.vrm`: AIVA's runtime model.
 - `Assets/AivaAR/Scripts/AivaArApp.cs`: AR session, placement, and controls.
 - `Assets/AivaAR/Scripts/AivaChamber.cs`: procedural tube and liquid.
 - `Assets/AivaAR/Scripts/AivaVrmLoader.cs`: Android-safe VRM loading.

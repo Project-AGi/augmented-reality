@@ -54,9 +54,10 @@ namespace Aiva.AivaAR
             var emission = particles.emission;
             emission.rateOverTime = 5f;
             var shape = particles.shape;
-            shape.shapeType = ParticleSystemShapeType.Cylinder;
+            shape.shapeType = ParticleSystemShapeType.Circle;
             shape.radius = 0.48f;
-            shape.height = 0.1f;
+            // Circle emits along +Z; tilt it so bubbles rise up the tube.
+            shape.rotation = new Vector3(-90f, 0f, 0f);
             shape.position = Vector3.zero;
         }
 
@@ -67,13 +68,27 @@ namespace Aiva.AivaAR
             item.transform.SetParent(parent, false);
             item.transform.localPosition = position;
             item.transform.localScale = scale;
-            item.GetComponent<Renderer>().sharedMaterial = material;
+            if (material != null)
+                item.GetComponent<Renderer>().sharedMaterial = material;
             Destroy(item.GetComponent<Collider>());
         }
 
         private static Material CreateMaterial(Color color, float alpha, float metallic, float smoothness)
         {
-            var shader = Shader.Find("Standard");
+            // Runtime-created materials are not referenced by any scene asset, so the
+            // Standard shader must be listed under Graphics > Always Included Shaders
+            // or it is stripped from Android builds.
+            var shader = Shader.Find("Standard")
+                         ?? Shader.Find("Legacy Shaders/Diffuse")
+                         ?? Shader.Find("Sprites/Default");
+            if (shader == null)
+            {
+                Debug.LogError(
+                    "AIVA AR: no usable shader was included in the build. Add Standard under " +
+                    "Project Settings > Graphics > Always Included Shaders.");
+                return null;
+            }
+
             var material = new Material(shader) { color = new Color(color.r, color.g, color.b, alpha) };
             material.SetFloat("_Metallic", metallic);
             material.SetFloat("_Glossiness", smoothness);
@@ -83,6 +98,8 @@ namespace Aiva.AivaAR
         private static Material CreateTransparentMaterial(Color color)
         {
             var material = CreateMaterial(color, color.a, 0f, 0.8f);
+            if (material == null)
+                return null;
             material.SetFloat("_Mode", 3f);
             material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
             material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);

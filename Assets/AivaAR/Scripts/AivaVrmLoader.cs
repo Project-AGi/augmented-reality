@@ -23,13 +23,13 @@ namespace Aiva.AivaAR
 
         private IEnumerator DownloadAndLoad(Transform parent)
         {
-            var path = Path.Combine(Application.streamingAssetsPath, "AIVA.vrm");
+            var path = Path.Combine(Application.streamingAssetsPath, "Grace.vrm");
             using var request = UnityWebRequest.Get(path);
             yield return request.SendWebRequest();
 
             if (request.result != UnityWebRequest.Result.Success)
             {
-                Failed?.Invoke($"Could not load AIVA.vrm: {request.error}");
+                Failed?.Invoke($"Could not load Grace.vrm: {request.error}");
                 yield break;
             }
 
@@ -48,7 +48,7 @@ namespace Aiva.AivaAR
         private async Task LoadBytes(Transform parent, byte[] bytes)
         {
             var instance = await VrmUtility.LoadBytesAsync(
-                "AIVA.vrm",
+                "Grace.vrm",
                 bytes,
                 new RuntimeOnlyAwaitCaller());
 
