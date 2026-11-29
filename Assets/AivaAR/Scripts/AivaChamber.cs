@@ -76,22 +76,27 @@ namespace Aiva.AivaAR
         private static Material CreateMaterial(Color color, float alpha, float metallic, float smoothness)
         {
             // Runtime-created materials are not referenced by any scene asset, so the
-            // Standard shader must be listed under Graphics > Always Included Shaders
-            // or it is stripped from Android builds.
-            var shader = Shader.Find("Standard")
-                         ?? Shader.Find("Legacy Shaders/Diffuse")
-                         ?? Shader.Find("Sprites/Default");
+            // shader must be available in the build. Use Diffuse (lightweight, few
+            // variants) rather than Standard, which compiles thousands of variants and
+            // can crash Unity's shader compiler on Android builds.
+            var shader = Shader.Find("Legacy Shaders/Diffuse")
+                         ?? Shader.Find("Sprites/Default")
+                         ?? Shader.Find("Standard");
             if (shader == null)
             {
                 Debug.LogError(
-                    "AIVA AR: no usable shader was included in the build. Add Standard under " +
+                    "AIVA AR: no usable shader was included in the build. Add a shader under " +
                     "Project Settings > Graphics > Always Included Shaders.");
                 return null;
             }
 
             var material = new Material(shader) { color = new Color(color.r, color.g, color.b, alpha) };
-            material.SetFloat("_Metallic", metallic);
-            material.SetFloat("_Glossiness", smoothness);
+            // Only set PBR properties if the shader exposes them (Standard does, Diffuse doesn't).
+            if (shader.name.Contains("Standard"))
+            {
+                material.SetFloat("_Metallic", metallic);
+                material.SetFloat("_Glossiness", smoothness);
+            }
             return material;
         }
 

@@ -34,9 +34,11 @@ namespace Aiva.AivaAR
         private float _mouthWeight;
         private string _status = "Move the phone slowly so ARCore can find the floor.";
 
-        private float UiScale => Mathf.Max(1f, Screen.dpi / 180f);
-        private float ActionButtonHeight => 56f * UiScale;
-        private float ConnectionPanelHeight => 172f * UiScale;
+        // Scale UI by screen height so buttons and text stay readable on
+        // high-resolution phone screens (e.g. 2400 px tall → ~2.2x).
+        private float UiScale => Mathf.Max(1f, Screen.height / 1080f);
+        private float ActionButtonHeight => 96f * UiScale;
+        private float ConnectionPanelHeight => 200f * UiScale;
 
         private void Awake()
         {
@@ -200,7 +202,7 @@ namespace Aiva.AivaAR
             var scale = UiScale;
             var style = new GUIStyle(GUI.skin.box)
             {
-                fontSize = Mathf.RoundToInt(16f * scale),
+                fontSize = Mathf.RoundToInt(24f * scale),
                 alignment = TextAnchor.MiddleLeft,
                 wordWrap = true,
                 padding = new RectOffset(18, 18, 12, 12)
