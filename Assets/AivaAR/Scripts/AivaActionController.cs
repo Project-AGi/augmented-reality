@@ -31,6 +31,9 @@ namespace Aiva.AivaAR
         private Quaternion _upperRest;
         private Quaternion _lowerRest;
         private Coroutine _action;
+        private Coroutine _walk;
+        private Transform _leftThigh, _rightThigh, _leftShin, _rightShin;
+        private Quaternion _leftThighRest, _rightThighRest, _leftShinRest, _rightShinRest;
 
         public void Bind(GameObject model)
         {
@@ -46,6 +49,14 @@ namespace Aiva.AivaAR
                 return;
             }
 
+            _leftThigh = _animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+            _rightThigh = _animator.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+            _leftShin = _animator.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+            _rightShin = _animator.GetBoneTransform(HumanBodyBones.RightLowerLeg);
+            if (_leftThigh != null) _leftThighRest = _leftThigh.localRotation;
+            if (_rightThigh != null) _rightThighRest = _rightThigh.localRotation;
+            if (_leftShin != null) _leftShinRest = _leftShin.localRotation;
+            if (_rightShin != null) _rightShinRest = _rightShin.localRotation;
             _chest = _animator.GetBoneTransform(HumanBodyBones.Chest);
             if (_chest == null) _chest = _animator.GetBoneTransform(HumanBodyBones.Spine);
             _head = _animator.GetBoneTransform(HumanBodyBones.Head);
@@ -110,7 +121,7 @@ namespace Aiva.AivaAR
                     }
                 }
             }
-            if (_action == null && now >= _nextWave)
+            if (_action == null && _walk == null && now >= _nextWave)
             {
                 _nextWave = now + Random.Range(25f, 45f);
                 Wave();
@@ -128,6 +139,7 @@ namespace Aiva.AivaAR
 
         public void Wave()
         {
+            StopMovement();
             if (_rightUpperArm == null || _rightLowerArm == null) return;
             StopAction();
             _nextWave = Time.time + Random.Range(25f, 45f);
@@ -136,10 +148,67 @@ namespace Aiva.AivaAR
 
         public void TurnAround()
         {
+            StopMovement();
             if (_model == null) return;
             StopAction();
             _nextWave = Time.time + Random.Range(25f, 45f);
             _action = StartCoroutine(TurnRoutine());
+        }
+
+        private void OnDisable()
+        {
+            StopMovement();
+            StopAction();
+        }
+
+        public void StopMovement()
+        {
+            if (_walk != null) StopCoroutine(_walk);
+            _walk = null;
+            if (_leftThigh != null) _leftThigh.localRotation = _leftThighRest;
+            if (_rightThigh != null) _rightThigh.localRotation = _rightThighRest;
+            if (_leftShin != null) _leftShin.localRotation = _leftShinRest;
+            if (_rightShin != null) _rightShin.localRotation = _rightShinRest;
+        }
+
+        public void WalkTo(Vector3 destination)
+        {
+            if (_model == null || !isActiveAndEnabled) return;
+            StopMovement();
+            StopAction();
+            _walk = StartCoroutine(WalkRoutine(destination));
+        }
+
+        private IEnumerator WalkRoutine(Vector3 destination)
+        {
+            var phase = 0f;
+            while (Vector3.Distance(transform.position, destination) > 0.02f)
+            {
+                var direction = destination - transform.position;
+                direction.y = 0f;
+                if (direction.sqrMagnitude > 0.0001f)
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation,
+                        Quaternion.LookRotation(direction, Vector3.up), 180f * Time.deltaTime);
+                transform.position = Vector3.MoveTowards(transform.position, destination, 0.35f * Time.deltaTime);
+                phase += Time.deltaTime * 7f;
+                var swing = Mathf.Sin(phase) * 18f;
+                // Rotate about the avatar's sideways axis, allowing different imported bone axes.
+                PoseLeg(_leftThigh, _leftThighRest, swing);
+                PoseLeg(_rightThigh, _rightThighRest, -swing);
+                PoseLeg(_leftShin, _leftShinRest, -Mathf.Max(0f, Mathf.Sin(phase)) * 24f);
+                PoseLeg(_rightShin, _rightShinRest, -Mathf.Max(0f, -Mathf.Sin(phase)) * 24f);
+                yield return null;
+            }
+            transform.position = destination;
+            _walk = null;
+            StopMovement();
+        }
+
+        private void PoseLeg(Transform bone, Quaternion rest, float angle)
+        {
+            if (bone == null) return;
+            var axis = bone.parent.InverseTransformDirection(_model.right);
+            bone.localRotation = Quaternion.AngleAxis(angle, axis) * rest;
         }
 
         private IEnumerator WaveRoutine()

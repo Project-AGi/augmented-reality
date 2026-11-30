@@ -66,29 +66,33 @@ namespace Aiva.AivaAR
             _instance.transform.localScale = Vector3.one;
             _instance.EnableUpdateWhenOffscreen();
             _instance.ShowMeshes();
-            // Normalise the imported VRM to a human-sized avatar using its humanoid bones.
-            var animator = _instance.GetComponent<Animator>();
-            if (animator != null && animator.isHuman)
+            // Measure the imported geometry once; do not depend on Animator initialisation
+            // while its parent is hidden. The height slider scales this 1.65 m baseline.
+            var minY = float.PositiveInfinity;
+            var maxY = float.NegativeInfinity;
+            foreach (var renderer in _instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
-                var head = animator.GetBoneTransform(HumanBodyBones.Head);
-                var leftFoot = animator.GetBoneTransform(HumanBodyBones.LeftFoot);
-                var rightFoot = animator.GetBoneTransform(HumanBodyBones.RightFoot);
-                if (head != null && (leftFoot != null || rightFoot != null))
+                var mesh = renderer.sharedMesh;
+                if (mesh == null) continue;
+                foreach (var vertex in mesh.vertices)
                 {
-                    var foot = leftFoot != null && rightFoot != null
-                        ? (leftFoot.position + rightFoot.position) * 0.5f
-                        : (leftFoot != null ? leftFoot.position : rightFoot.position);
-                    var headToFoot = Vector3.Distance(head.position, foot);
-                    if (headToFoot > 0.001f)
-                    {
-                        _instance.transform.localScale = Vector3.one * (1.48f / headToFoot);
-                        foot = leftFoot != null && rightFoot != null
-                            ? (leftFoot.position + rightFoot.position) * 0.5f
-                            : (leftFoot != null ? leftFoot.position : rightFoot.position);
-                        var localFoot = parent.InverseTransformPoint(foot);
-                        _instance.transform.localPosition -= new Vector3(0f, localFoot.y, 0f);
-                    }
+                    var local = _instance.transform.InverseTransformPoint(renderer.transform.TransformPoint(vertex));
+                    minY = Mathf.Min(minY, local.y);
+                    maxY = Mathf.Max(maxY, local.y);
                 }
+            }
+            var height = maxY - minY;
+            if (height > 0.01f && !float.IsInfinity(height))
+            {
+                var scale = 1.65f / height;
+                _instance.transform.localScale = Vector3.one * scale;
+                _instance.transform.localPosition = Vector3.up * (-minY * scale);
+                Debug.Log($"AIVA AR: source height {height:F3} m; fixed avatar height 1.65 m; scale {scale:F3}.");
+            }
+            else
+            {
+                Failed?.Invoke("Could not measure the VRM mesh height.");
+                return;
             }
             Loaded?.Invoke(_instance.gameObject);
         }

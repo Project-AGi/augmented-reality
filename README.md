@@ -42,3 +42,11 @@ The app subscribes to the same response topic as the WebUI. The mouth movement f
 - `Assets/AivaAR/Scripts/AivaReplyStream.cs`: read-only subscription to Telepathy replies.
 - `Assets/AivaAR/Editor/AivaArProjectSetup.cs`: Android and scene setup.
 
+
+## Placement and movement controls
+
+- Placement locks after the first successful tap. Use **Place / Move** to choose another spot.
+- Adjust **Height** between 1.4 and 2.1 metres; 1.7 metres is the default.
+- **Walk: tap a destination** enables controlled walking within the selected detected surface. Tap **Stop walking** to stop.
+- Walking uses a basic procedural leg animation. Detected planes do not identify furniture or obstacles.
+- The avatar hides and movement stops if session or anchor tracking is lost. Scan textured surroundings slowly to recover tracking. ARCore anchors can still drift as the room map is refined; this is not persistent placement across app restarts.

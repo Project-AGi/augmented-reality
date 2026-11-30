@@ -3,7 +3,6 @@ using System.Linq;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.EnhancedTouch;
-using UnityEngine.InputSystem.XR;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
 using Unity.XR.CoreUtils;
@@ -18,8 +17,6 @@ namespace Aiva.AivaAR
         private static readonly List<ARRaycastHit> Hits = new();
         private static readonly BlendShapeKey Mouth = BlendShapeKey.CreateFromPreset(BlendShapePreset.A);
 
-        private InputAction _positionAction;
-        private InputAction _rotationAction;
         private ARRaycastManager _raycastManager;
         private ARPlaneManager _planeManager;
         private ARAnchorManager _anchorManager;
@@ -28,9 +25,17 @@ namespace Aiva.AivaAR
         private LineRenderer _placementIndicator;
         private readonly Dictionary<ARPlane, LineRenderer> _floorOutlines = new();
         private bool _placing;
+        private bool _selecting = true;
+        private bool _walkingMode;
+        private ARPlane _placedPlane;
+        private float _avatarHeight = 1.7f;
+        private float FooterHeight => ActionButtonHeight + 100f * UiScale;
+        private bool TrackingReady => ARSession.state == ARSessionState.SessionTracking;
+
         private GameObject _avatarRoot;
         private AivaActionController _actions;
         private string _avatarError;
+        private bool _avatarReady;
         private AivaVrmLoader _loader;
         private AivaReplyStream _replies;
         private VRMBlendShapeProxy _face;
@@ -61,6 +66,7 @@ namespace Aiva.AivaAR
             _loader.Loaded += model =>
             {
                 _actions.Bind(model);
+                _avatarReady = true;
                 _face = model.GetComponent<VRMBlendShapeProxy>();
                 _avatarError = null;
             };
@@ -77,6 +83,7 @@ namespace Aiva.AivaAR
             var originObject = new GameObject("XR Origin");
             originObject.SetActive(false);
             var origin = originObject.AddComponent<XROrigin>();
+            origin.CameraYOffset = 0f;
             _raycastManager = originObject.AddComponent<ARRaycastManager>();
             _planeManager = originObject.AddComponent<ARPlaneManager>();
             _planeManager.requestedDetectionMode = PlaneDetectionMode.Horizontal;
@@ -91,13 +98,10 @@ namespace Aiva.AivaAR
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = Color.black;
             cameraObject.AddComponent<AudioListener>();
-            var poseDriver = cameraObject.AddComponent<TrackedPoseDriver>();
-            _positionAction = new InputAction("AR camera position", InputActionType.Value, "<HandheldARInputDevice>/devicePosition");
-            _rotationAction = new InputAction("AR camera rotation", InputActionType.Value, "<HandheldARInputDevice>/deviceRotation");
-            _positionAction.Enable();
-            _rotationAction.Enable();
-            poseDriver.positionInput = new InputActionProperty(_positionAction);
-            poseDriver.rotationInput = new InputActionProperty(_rotationAction);
+            // Read the AR provider pose, including its colour-camera fallback.
+#pragma warning disable CS0618
+            cameraObject.AddComponent<ARPoseDriver>();
+#pragma warning restore CS0618
             cameraObject.AddComponent<ARCameraManager>();
             cameraObject.AddComponent<ARCameraBackground>();
             origin.CameraFloorOffsetObject = offset;
@@ -135,17 +139,22 @@ namespace Aiva.AivaAR
             UpdateMouth();
             UpdateFloorIndicators();
             UpdatePlaneStatus();
-            if (_anchor != null && !_planeManager.enabled && !_placing)
-                _status = ARSession.state == ARSessionState.SessionTracking && _anchor.trackingState == TrackingState.Tracking
-                    ? "AIVA placed. Move slowly to keep tracking stable."
-                    : "Tracking is limited. Move slowly and point at textured surroundings.";
+            if (_anchor != null && !_selecting && !_placing)
+            {
+                var tracked = TrackingReady && _anchor.trackingState == TrackingState.Tracking;
+                _avatarRoot.SetActive(tracked);
+                _status = !tracked ? "Tracking lost. Slowly scan the room to recover AIVA's position."
+                    : _walkingMode ? "Tap the outlined surface to walk there."
+                    : $"Placed: {_avatarHeight:0.00} m tall. Use Place / Move to reposition.";
+            }
 
             if (_addressKeyboard != null) return;
             if (Touch.activeTouches.Count == 0 || Touch.activeTouches[0].phase != TouchPhase.Began) return;
             var touch = Touch.activeTouches[0];
-            if (touch.screenPosition.y < ActionButtonHeight + 20f
+            if (touch.screenPosition.y < FooterHeight
                 || touch.screenPosition.y > Screen.height - ConnectionPanelHeight) return;
-            PlaceAt(touch.screenPosition);
+            if (_selecting) PlaceAt(touch.screenPosition);
+            else if (_walkingMode) WalkAt(touch.screenPosition);
         }
 
         private LineRenderer CreateIndicatorLine(string name, Transform parent, float width)
@@ -170,6 +179,12 @@ namespace Aiva.AivaAR
                 var plane = _planeManager.GetPlane(hit.trackableId);
                 if (plane == null || plane.trackingState != TrackingState.Tracking ||
                     plane.alignment != PlaneAlignment.HorizontalUp) continue;
+                // A floor candidate must be below the camera and within a usable placement distance.
+                var camera = Camera.main;
+                if (camera == null) continue;
+                var drop = camera.transform.position.y - hit.pose.position.y;
+                var distance = Vector3.Distance(camera.transform.position, hit.pose.position);
+                if (drop < 0.35f || drop > 2.5f || distance > 5f) continue;
                 pose = hit.pose;
                 return true;
             }
@@ -179,7 +194,7 @@ namespace Aiva.AivaAR
         private void UpdateFloorIndicators()
         {
             if (_placementIndicator == null) return;
-            var scanning = _planeManager != null && _planeManager.enabled;
+            var scanning = _planeManager != null && (_selecting || _walkingMode) && TrackingReady;
             foreach (var entry in _floorOutlines.ToArray())
             {
                 if (entry.Key == null || entry.Value == null)
@@ -229,7 +244,8 @@ namespace Aiva.AivaAR
         private void UpdatePlaneStatus()
         {
             if (_avatarError != null) { _status = _avatarError; return; }
-            if (_planeManager == null || !_planeManager.enabled || _placing) return;
+            if (_planeManager == null || !_selecting || _placing) return;
+            if (!TrackingReady) { _status = "Tracking not ready. Move slowly over a textured floor."; return; }
             if (_placementIndicator != null && _placementIndicator.gameObject.activeSelf)
             {
                 _status = "Floor found. Tap inside the outline to place AIVA.";
@@ -267,20 +283,20 @@ namespace Aiva.AivaAR
             }
             if (_placementIndicator != null) Destroy(_placementIndicator.gameObject);
             if (_floorIndicatorMaterial != null) Destroy(_floorIndicatorMaterial);
-            _positionAction?.Dispose();
-            _rotationAction?.Dispose();
             if (EnhancedTouchSupport.enabled) EnhancedTouchSupport.Disable();
         }
 
         private async void PlaceAt(Vector2 screenPoint)
         {
-            if (_placing || _anchorManager.subsystem?.running != true) return;
+            if (!_avatarReady || !_selecting || _placing || !TrackingReady || _avatarError != null || _anchorManager.subsystem?.running != true) return;
             if (!TryFloorHit(screenPoint, out var pose))
             {
                 _status = "No floor found there. Move the phone slowly and try again.";
                 return;
             }
 
+            var plane = _planeManager.GetPlane(Hits.Find(hit => hit.pose.position == pose.position).trackableId);
+            if (plane == null) return;
             var camera = Camera.main;
             var towardCamera = camera == null ? Vector3.forward : camera.transform.position - pose.position;
             towardCamera.y = 0f;
@@ -293,23 +309,33 @@ namespace Aiva.AivaAR
             _status = "Anchoring AIVA…";
             try
             {
-                var result = await _anchorManager.TryAddAnchorAsync(pose);
-                if (this == null) return;
-                if (!result.status.IsSuccess() || result.value == null)
+                var newAnchor = _anchorManager.subsystem.subsystemDescriptor.supportsTrackableAttachments
+                    ? _anchorManager.AttachAnchor(plane, pose) : null;
+                if (newAnchor == null)
+                {
+                    var result = await _anchorManager.TryAddAnchorAsync(pose);
+                    if (this == null) return;
+                    if (result.status.IsSuccess()) newAnchor = result.value;
+                }
+                if (newAnchor == null)
                 {
                     _status = "Could not anchor AIVA. Tap a detected floor point again.";
                     return;
                 }
 
                 var previous = _anchor;
-                _anchor = result.value;
+                _anchor = newAnchor;
+                _placedPlane = plane;
+                _selecting = false;
+                _walkingMode = false;
+                _actions.StopMovement();
                 _avatarRoot.transform.SetParent(_anchor.transform, false);
                 _avatarRoot.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
                 _avatarRoot.SetActive(true);
                 if (previous != null && !_anchorManager.TryRemoveAnchor(previous))
                     Destroy(previous.gameObject);
                 _status = "AIVA is anchored here for this AR session.";
-                _planeManager.enabled = false;
+                // Keep updating the plane so surface-attached anchors can refine their pose.
                 _planeSearchStarted = 0f;
             }
             catch (System.Exception error)
@@ -324,6 +350,37 @@ namespace Aiva.AivaAR
             {
                 _placing = false;
             }
+        }
+
+        private void WalkAt(Vector2 screenPoint)
+        {
+            if (!TrackingReady || _anchor == null || _anchor.trackingState != TrackingState.Tracking ||
+                _placedPlane == null || !TryFloorHit(screenPoint, out var pose)) return;
+            var floor = _placedPlane;
+            while (floor.subsumedBy != null) floor = floor.subsumedBy;
+            var start = _avatarRoot.transform.position;
+            if (Mathf.Abs(pose.position.y - start.y) > 0.1f) return;
+            // Validate the whole path within the selected detected surface, not only the endpoint.
+            for (var t = 0; t <= 20; t++)
+            {
+                var point = floor.transform.InverseTransformPoint(Vector3.Lerp(start, pose.position, t / 20f));
+                if (!InsideSurface(floor, new Vector2(point.x, point.z))) return;
+            }
+            _actions.WalkTo(new Vector3(pose.position.x, start.y, pose.position.z));
+        }
+
+        private static bool InsideSurface(ARPlane plane, Vector2 point)
+        {
+            var polygon = plane.boundary;
+            var inside = false;
+            for (int i = 0, j = polygon.Length - 1; i < polygon.Length; j = i++)
+            {
+                var a = polygon[i]; var b = polygon[j];
+                if ((a.y > point.y) != (b.y > point.y) &&
+                    point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x)
+                    inside = !inside;
+            }
+            return inside;
         }
 
         private void OnGUI()
@@ -348,11 +405,25 @@ namespace Aiva.AivaAR
             var buttonWidth = (Screen.width - 48) / 3f;
             var buttonHeight = ActionButtonHeight;
             var y = Screen.height - buttonHeight - 20f;
+            var toolbarY = y - 76f * scale;
+            GUI.Label(new Rect(16, toolbarY, 160f * scale, 30f * scale), $"Height {_avatarHeight:0.00} m");
+            _avatarHeight = GUI.HorizontalSlider(new Rect(160f * scale, toolbarY + 10f * scale,
+                Mathf.Max(80f, Screen.width - 180f * scale), 28f * scale), _avatarHeight, 1.4f, 2.1f);
+            _avatarRoot.transform.localScale = Vector3.one * (_avatarHeight / 1.65f);
+            if (GUI.Button(new Rect(16, toolbarY + 32f * scale, Screen.width - 32, 36f * scale),
+                _walkingMode ? "Stop walking" : "Walk: tap a destination", buttonStyle) && _anchor != null && !_selecting)
+            {
+                _walkingMode = !_walkingMode;
+                _actions.StopMovement();
+            }
             if (GUI.Button(new Rect(12, y, buttonWidth, buttonHeight), "Place / Move", buttonStyle))
             {
-                _planeManager.enabled = true;
+                _selecting = true;
+                _walkingMode = false;
+                _actions.StopMovement();
+                _avatarRoot.SetActive(false);
                 _planeSearchStarted = 0f;
-                _status = "Tap the floor where the chamber should stand.";
+                _status = "Tap the outlined floor to place AIVA.";
             }
             if (GUI.Button(new Rect(24 + buttonWidth, y, buttonWidth, buttonHeight), "Wave", buttonStyle))
             {
