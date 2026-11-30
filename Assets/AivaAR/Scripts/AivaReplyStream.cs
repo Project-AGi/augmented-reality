@@ -1,10 +1,12 @@
 using System;
 using System.IO;
+using System.Collections;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.Networking;
 
 namespace Aiva.AivaAR
 {
@@ -16,11 +18,17 @@ namespace Aiva.AivaAR
         // The shared reply stream can include Canvas PNG events as well as text.
         private const int MaxMessageBytes = 12 * 1024 * 1024;
         private CancellationTokenSource _connection;
+        private Uri _chatEndpoint;
+        private UnityWebRequest _chatRequest;
+        private string _replyId;
+        public bool Connected { get; private set; }
+        public bool Sending { get; private set; }
+        public string ReplyText { get; private set; } = "Grace’s replies will appear here.";
 
         public event Action TextArrived;
         public event Action ReplyInterrupted;
         public bool Active => _connection != null;
-        public string Status { get; private set; } = "Connect to mirror AIVA’s replies.";
+        public string Status { get; private set; } = "Connect to chat with Grace.";
 
         public async void Connect(string address)
         {
@@ -41,6 +49,7 @@ namespace Aiva.AivaAR
                 Fragment = ""
             }.Uri;
 
+            _chatEndpoint = new UriBuilder(url) { Path = "/api/telepathic/send", Query = "", Fragment = "" }.Uri;
             using var connection = new CancellationTokenSource();
             _connection = connection;
             Status = "Connecting to Telepathy…";
@@ -56,7 +65,8 @@ namespace Aiva.AivaAR
                 var subscribe = Encoding.UTF8.GetBytes(
                     "{\"op\":\"subscribe\",\"id\":\"" + SubscriptionId + "\",\"topic\":\"" + Topic + "\",\"type\":\"std_msgs/msg/String\"}");
                 await socket.SendAsync(new ArraySegment<byte>(subscribe), WebSocketMessageType.Text, true, connection.Token);
-                Status = "Listening for AIVA’s WebUI replies.";
+                Connected = true;
+                Status = "Connected. Type a message to Grace.";
                 await Listen(socket, connection.Token);
                 Status = connection.IsCancellationRequested ? "Disconnected." : "Telepathy closed the connection.";
             }
@@ -71,6 +81,8 @@ namespace Aiva.AivaAR
             }
             finally
             {
+                Connected = false;
+                _chatRequest?.Abort();
                 _connection = null;
                 ReplyInterrupted?.Invoke();
             }
@@ -113,10 +125,33 @@ namespace Aiva.AivaAR
                     || string.IsNullOrEmpty(envelope.msg?.data)) return;
 
                 var reply = JsonUtility.FromJson<Reply>(envelope.msg.data);
-                if (reply?.type == "delta" && !string.IsNullOrWhiteSpace(reply.content))
+                if (reply == null) return;
+                var id = !string.IsNullOrEmpty(reply.radio_id) ? reply.radio_id : reply.identifier;
+                if (reply.type == "start")
+                {
+                    _replyId = id;
+                    ReplyText = "";
+                    Status = "Grace is replying…";
+                }
+                else if (reply.type == "delta" && !string.IsNullOrEmpty(reply.content))
+                {
+                    if (_replyId != id) { _replyId = id; ReplyText = ""; }
+                    // Keep the panel bounded even if another client requests a very long answer.
+                    ReplyText += reply.content;
+                    if (ReplyText.Length > 12000) ReplyText = ReplyText.Substring(ReplyText.Length - 12000);
                     TextArrived?.Invoke();
-                else if (reply?.type == "error")
+                }
+                else if (reply.type == "done" && _replyId == id)
+                {
+                    Status = "Connected. Type a message to Grace.";
                     ReplyInterrupted?.Invoke();
+                }
+                else if (reply.type == "error")
+                {
+                    ReplyText = string.IsNullOrWhiteSpace(reply.content) ? "Grace could not answer. Please try again." : reply.content;
+                    Status = "Reply failed. Please try again.";
+                    ReplyInterrupted?.Invoke();
+                }
             }
             catch (ArgumentException)
             {
@@ -124,8 +159,35 @@ namespace Aiva.AivaAR
             }
         }
 
+        public void SendText(string text, Action<bool> completed)
+        {
+            if (!Connected || Sending || string.IsNullOrWhiteSpace(text)) { completed?.Invoke(false); return; }
+            StartCoroutine(PostText(text.Trim(), completed));
+        }
+
+        private IEnumerator PostText(string text, Action<bool> completed)
+        {
+            Sending = true;
+            Status = "Sending…";
+            using var request = new UnityWebRequest(_chatEndpoint, "POST");
+            _chatRequest = request;
+            request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(text));
+            request.downloadHandler = new DownloadHandlerBuffer();
+            request.SetRequestHeader("Content-Type", "text/plain; charset=utf-8");
+            request.timeout = 20;
+            yield return request.SendWebRequest();
+            var success = request.result == UnityWebRequest.Result.Success;
+            _chatRequest = null;
+            Sending = false;
+            if (!success) Status = Connected ? $"Send failed ({request.error}). Try again." : "Disconnected. Connect before sending.";
+            else if (Status == "Sending…") Status = "Message sent. Waiting for Grace…";
+            completed?.Invoke(success);
+        }
+
         public void Disconnect()
         {
+            Connected = false;
+            _chatRequest?.Abort();
             _connection?.Cancel();
             ReplyInterrupted?.Invoke();
         }
@@ -153,6 +215,8 @@ namespace Aiva.AivaAR
         {
             public string type;
             public string content;
+            public string identifier;
+            public string radio_id;
         }
     }
 }

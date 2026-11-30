@@ -31,7 +31,8 @@ namespace Aiva.AivaAR
         private Quaternion _upperRest;
         private Quaternion _lowerRest;
         private Coroutine _action;
-        private Coroutine _walk;
+        private bool _driving;
+        private float _drivePhase;
         private Transform _leftThigh, _rightThigh, _leftShin, _rightShin;
         private Quaternion _leftThighRest, _rightThighRest, _leftShinRest, _rightShinRest;
 
@@ -121,7 +122,7 @@ namespace Aiva.AivaAR
                     }
                 }
             }
-            if (_action == null && _walk == null && now >= _nextWave)
+            if (_action == null && !_driving && now >= _nextWave)
             {
                 _nextWave = now + Random.Range(25f, 45f);
                 Wave();
@@ -163,45 +164,38 @@ namespace Aiva.AivaAR
 
         public void StopMovement()
         {
-            if (_walk != null) StopCoroutine(_walk);
-            _walk = null;
+            _driving = false;
             if (_leftThigh != null) _leftThigh.localRotation = _leftThighRest;
             if (_rightThigh != null) _rightThigh.localRotation = _rightThighRest;
             if (_leftShin != null) _leftShin.localRotation = _leftShinRest;
             if (_rightShin != null) _rightShin.localRotation = _rightShinRest;
         }
 
-        public void WalkTo(Vector3 destination)
+        public void DriveStep(float forward, float turn, System.Func<Vector3, bool> canMove)
         {
             if (_model == null || !isActiveAndEnabled) return;
-            StopMovement();
-            StopAction();
-            _walk = StartCoroutine(WalkRoutine(destination));
-        }
-
-        private IEnumerator WalkRoutine(Vector3 destination)
-        {
-            var phase = 0f;
-            while (Vector3.Distance(transform.position, destination) > 0.02f)
+            if (!_driving) StopAction();
+            _driving = true;
+            var dt = Mathf.Min(Time.deltaTime, 0.05f);
+            transform.Rotate(Vector3.up, turn * 75f * dt, Space.World);
+            var target = transform.position + transform.forward * (forward * 0.35f * dt);
+            if (Mathf.Abs(forward) > 0.01f && canMove(target))
             {
-                var direction = destination - transform.position;
-                direction.y = 0f;
-                if (direction.sqrMagnitude > 0.0001f)
-                    transform.rotation = Quaternion.RotateTowards(transform.rotation,
-                        Quaternion.LookRotation(direction, Vector3.up), 180f * Time.deltaTime);
-                transform.position = Vector3.MoveTowards(transform.position, destination, 0.35f * Time.deltaTime);
-                phase += Time.deltaTime * 7f;
-                var swing = Mathf.Sin(phase) * 18f;
-                // Rotate about the avatar's sideways axis, allowing different imported bone axes.
+                transform.position = target;
+                _drivePhase += dt * 7f * Mathf.Sign(forward);
+                var swing = Mathf.Sin(_drivePhase) * 18f;
                 PoseLeg(_leftThigh, _leftThighRest, swing);
                 PoseLeg(_rightThigh, _rightThighRest, -swing);
-                PoseLeg(_leftShin, _leftShinRest, -Mathf.Max(0f, Mathf.Sin(phase)) * 24f);
-                PoseLeg(_rightShin, _rightShinRest, -Mathf.Max(0f, -Mathf.Sin(phase)) * 24f);
-                yield return null;
+                PoseLeg(_leftShin, _leftShinRest, -Mathf.Max(0f, Mathf.Sin(_drivePhase)) * 24f);
+                PoseLeg(_rightShin, _rightShinRest, -Mathf.Max(0f, -Mathf.Sin(_drivePhase)) * 24f);
             }
-            transform.position = destination;
-            _walk = null;
-            StopMovement();
+            else
+            {
+                if (_leftThigh != null) _leftThigh.localRotation = _leftThighRest;
+                if (_rightThigh != null) _rightThigh.localRotation = _rightThighRest;
+                if (_leftShin != null) _leftShin.localRotation = _leftShinRest;
+                if (_rightShin != null) _rightShin.localRotation = _rightShinRest;
+            }
         }
 
         private void PoseLeg(Transform bone, Quaternion rest, float angle)

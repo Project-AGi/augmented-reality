@@ -24,13 +24,13 @@ Persistent recognition of the exact lab corner after fully closing the app will 
 
 The first launch needs camera permission. Move the phone slowly over a well-lit, textured floor. Cyan outlines show tracked horizontal surfaces, and a cyan ring appears when the center of the camera view points at one. Tap inside an outline to place AIVA. Tap **Place / Move** to show the indicators again and choose a new position.
 
-## Mirror AIVA's WebUI replies
+## Chat with Grace and mirror WebUI replies
 
 1. Open the Telepathy WebUI from your phone's browser to confirm that the phone can reach its HTTPS address. Use the existing trusted HTTPS endpoint, such as [Tailscale Serve](https://tailscale.com/kb/1312/serve).
 2. In the AR app, tap **Telepathy HTTPS address**, enter that same address, and tap **Connect**. Place AIVA if you haven't already.
-3. Send a message to AIVA from the WebUI. On the phone, her mouth moves as reply text arrives. Tap **Disconnect** to stop listening.
+3. Tap **Type a message…**, enter text with the phone keyboard, close the keyboard, and tap **Send**. Replies stream into the scrollable panel and animate her mouth. Messages sent from the WebUI also appear here. Tap **Disconnect** to stop listening.
 
-The app subscribes to the same response topic as the WebUI. The mouth movement follows streamed text and approximates speaking. Audio and timing data for lip sync are not part of that stream. Use an endpoint you control, since the response topic carries live chat text.
+The app sends text through the WebUI’s `/api/telepathic/send` endpoint and subscribes to the same response topic as the WebUI. Both clients share the existing conversation backend. The mouth movement follows streamed text and approximates speaking. Audio and timing data for lip sync are not part of that stream. Use an endpoint you control, since the response topic carries live chat text.
 
 ## Project layout
 
@@ -46,7 +46,17 @@ The app subscribes to the same response topic as the WebUI. The mouth movement f
 ## Placement and movement controls
 
 - Placement locks after the first successful tap. Use **Place / Move** to choose another spot.
-- Adjust **Height** between 1.4 and 2.1 metres; 1.7 metres is the default.
-- **Walk: tap a destination** enables controlled walking within the selected detected surface. Tap **Stop walking** to stop.
+- Adjust **Height** between 1.4 and 2.1 metres before placement; 1.7 metres is the default. Height locks after placement. Use **Place / Move** to adjust it again.
+- Hold the **eight-direction D-pad** to drive relative to AIVA’s facing direction: up/down move forward/backward, left/right turn, and diagonals combine moving and turning. Release or hold the centre **STOP** cell to stop. Movement stays within the selected tracked surface.
 - Walking uses a basic procedural leg animation. Detected planes do not identify furniture or obstacles.
 - The avatar hides and movement stops if session or anchor tracking is lost. Scan textured surroundings slowly to recover tracking. ARCore anchors can still drift as the room map is refined; this is not persistent placement across app restarts.
+
+Tracking must remain stable for two seconds before placement or recovery. The status shows ARCore’s failure reason when tracking is limited. Use **Reset AR** to discard the current map and start scanning again; this clears the current placement.
+
+## Cube tracking baseline
+
+The app starts in **Cube test** mode. It loads no VRM and does not connect to chat. Once AR camera tracking is ready, tap anywhere in the camera view to anchor a fixed **20 cm cube** 1.5 metres along that camera ray. Cube mode needs no floor or plane detection, and the cube may float in space by design. Move slowly sideways and around it: perspective changes are normal, but it should remain in the same physical location. The panel reports camera-to-anchor distance and tracking state. Use **Reset AR** to start a new scan, or **Show Grace** to compare the avatar at the same anchor (use **Place / Move** to put her on a detected floor afterward). The avatar controls include **Cube test** to switch back.
+
+This tests our existing camera/anchor implementation without the avatar; it is not an independent official AR Foundation sample. If the cube drifts too, the next comparison should use an official sample to distinguish device/environment issues from our AR rig.
+
+Cube diagnostics log camera input binding availability, camera position, anchor position changes over two-second samples, scale, and tracking failures. These are AR-coordinate measurements, not an independent measurement of real-world drift.

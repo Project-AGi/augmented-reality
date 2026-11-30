@@ -70,17 +70,25 @@ namespace Aiva.AivaAR
             // while its parent is hidden. The height slider scales this 1.65 m baseline.
             var minY = float.PositiveInfinity;
             var maxY = float.NegativeInfinity;
-            foreach (var renderer in _instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            // Shared mesh vertices are bind-space data. Bake the current skin pose
+            // before measuring, so bone transforms are included in the height.
+            var baked = new Mesh();
+            try
             {
-                var mesh = renderer.sharedMesh;
-                if (mesh == null) continue;
-                foreach (var vertex in mesh.vertices)
+                foreach (var renderer in _instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
                 {
-                    var local = _instance.transform.InverseTransformPoint(renderer.transform.TransformPoint(vertex));
-                    minY = Mathf.Min(minY, local.y);
-                    maxY = Mathf.Max(maxY, local.y);
+                    if (renderer.sharedMesh == null) continue;
+                    renderer.BakeMesh(baked, false);
+                    foreach (var vertex in baked.vertices)
+                    {
+                        var local = _instance.transform.InverseTransformPoint(renderer.transform.TransformPoint(vertex));
+                        minY = Mathf.Min(minY, local.y);
+                        maxY = Mathf.Max(maxY, local.y);
+                    }
+                    baked.Clear();
                 }
             }
+            finally { Destroy(baked); }
             var height = maxY - minY;
             if (height > 0.01f && !float.IsInfinity(height))
             {

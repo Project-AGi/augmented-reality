@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.XR;
 using UnityEngine.InputSystem.EnhancedTouch;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
@@ -17,6 +18,14 @@ namespace Aiva.AivaAR
         private static readonly List<ARRaycastHit> Hits = new();
         private static readonly BlendShapeKey Mouth = BlendShapeKey.CreateFromPreset(BlendShapePreset.A);
 
+        private InputAction _cameraPosition;
+        private InputAction _cameraRotation;
+        private float _nextPoseLog;
+        private Vector3 _lastLoggedAnchor;
+        private bool _hasLoggedAnchor;
+        private ARSession _session;
+        private float _stableSince = -1f;
+        private string _lastTrackingState;
         private ARRaycastManager _raycastManager;
         private ARPlaneManager _planeManager;
         private ARAnchorManager _anchorManager;
@@ -26,12 +35,28 @@ namespace Aiva.AivaAR
         private readonly Dictionary<ARPlane, LineRenderer> _floorOutlines = new();
         private bool _placing;
         private bool _selecting = true;
-        private bool _walkingMode;
+        private bool _driving;
+        private Vector2 _driveInput;
         private ARPlane _placedPlane;
         private float _avatarHeight = 1.7f;
-        private float FooterHeight => ActionButtonHeight + 100f * UiScale;
-        private bool TrackingReady => ARSession.state == ARSessionState.SessionTracking;
+        private float FooterHeight => ActionButtonHeight + 204f * UiScale + 20f;
+        private bool RawTracking => ARSession.state == ARSessionState.SessionTracking &&
+            ARSession.notTrackingReason == NotTrackingReason.None &&
+            (_anchor == null || _anchor.trackingState == TrackingState.Tracking);
+        private bool CameraPoseReady => _cameraPosition != null && _cameraPosition.controls.Count > 0 &&
+            _cameraRotation != null && _cameraRotation.controls.Count > 0;
+        private bool TrackingReady => CameraPoseReady && RawTracking && _stableSince >= 0f && Time.unscaledTime - _stableSince >= 2f;
+        private string TrackingMessage => !CameraPoseReady
+            ? "Waiting for AR camera position input…"
+            : !RawTracking
+            ? $"Tracking: {ARSession.notTrackingReason} ({ARSession.state}). Scan textured surroundings slowly."
+            : "Stabilising tracking... hold the phone steady for 2 seconds.";
 
+        private bool _cubeMode = true;
+        private GameObject _testCube;
+        private Material _cubeMaterial;
+        private GameObject _loadedModel;
+        private bool _vrmLoading;
         private GameObject _avatarRoot;
         private AivaActionController _actions;
         private string _avatarError;
@@ -40,7 +65,11 @@ namespace Aiva.AivaAR
         private AivaReplyStream _replies;
         private VRMBlendShapeProxy _face;
         private TouchScreenKeyboard _addressKeyboard;
-        private string _telepathyAddress = "";
+        private TouchScreenKeyboard _chatKeyboard;
+        private string _chatDraft = "";
+        private Vector2 _replyScroll;
+        private string _displayedReply;
+        private string _telepathyAddress = "https://aiva.ide-chroma.ts.net";
         private float _talkUntil;
         private float _mouthWeight;
         private string _status = "Move the phone slowly so ARCore can find the floor.";
@@ -49,7 +78,7 @@ namespace Aiva.AivaAR
         // high-resolution phone screens (e.g. 2400 px tall → ~2.2x).
         private float UiScale => Mathf.Max(1f, Screen.height / 1080f);
         private float ActionButtonHeight => 96f * UiScale;
-        private float ConnectionPanelHeight => 200f * UiScale;
+        private float ConnectionPanelHeight => (_cubeMode ? 200f : 350f) * UiScale;
 
         private void Awake()
         {
@@ -57,6 +86,20 @@ namespace Aiva.AivaAR
             CreateArRig();
             _avatarRoot = new GameObject("AIVA Avatar");
             _actions = _avatarRoot.AddComponent<AivaActionController>();
+            _actions.enabled = false;
+            _testCube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            _testCube.name = "20 cm tracking test cube";
+            _testCube.transform.SetParent(_avatarRoot.transform, false);
+            _testCube.transform.localPosition = Vector3.up * 0.1f;
+            _testCube.transform.localScale = Vector3.one * 0.2f;
+            Destroy(_testCube.GetComponent<BoxCollider>());
+            var cubeShader = Shader.Find("Legacy Shaders/Diffuse") ?? Shader.Find("Sprites/Default");
+            if (cubeShader != null)
+            {
+                _cubeMaterial = new Material(cubeShader) { color = new Color(0.15f, 0.7f, 1f, 1f) };
+                _testCube.GetComponent<Renderer>().sharedMaterial = _cubeMaterial;
+            }
+            _avatarReady = true;
             _avatarRoot.SetActive(false);
             _replies = gameObject.AddComponent<AivaReplyStream>();
             _replies.TextArrived += AnimateReply;
@@ -65,19 +108,23 @@ namespace Aiva.AivaAR
             _loader = gameObject.AddComponent<AivaVrmLoader>();
             _loader.Loaded += model =>
             {
+                _loadedModel = model;
                 _actions.Bind(model);
+                model.SetActive(!_cubeMode);
                 _avatarReady = true;
+                _vrmLoading = false;
                 _face = model.GetComponent<VRMBlendShapeProxy>();
                 _avatarError = null;
             };
-            _loader.Failed += error => { _avatarError = error; _status = error; };
-            _loader.LoadInto(_avatarRoot.transform);
+            _loader.Failed += error => { _vrmLoading = false; _avatarError = error; _status = error; };
+            // Cube baseline starts without loading a VRM or connecting to chat.
         }
 
         private void CreateArRig()
         {
             var sessionObject = new GameObject("AR Session");
-            sessionObject.AddComponent<ARSession>();
+            _session = sessionObject.AddComponent<ARSession>();
+            _session.requestedTrackingMode = TrackingMode.PositionAndRotation;
             sessionObject.AddComponent<ARInputManager>();
 
             var originObject = new GameObject("XR Origin");
@@ -87,6 +134,7 @@ namespace Aiva.AivaAR
             _raycastManager = originObject.AddComponent<ARRaycastManager>();
             _planeManager = originObject.AddComponent<ARPlaneManager>();
             _planeManager.requestedDetectionMode = PlaneDetectionMode.Horizontal;
+            _planeManager.enabled = !_cubeMode;
             _anchorManager = originObject.AddComponent<ARAnchorManager>();
 
             var offset = new GameObject("Camera Offset");
@@ -98,10 +146,19 @@ namespace Aiva.AivaAR
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = Color.black;
             cameraObject.AddComponent<AudioListener>();
-            // Read the AR provider pose, including its colour-camera fallback.
-#pragma warning disable CS0618
-            cameraObject.AddComponent<ARPoseDriver>();
-#pragma warning restore CS0618
+            // Use the Input System ARCore layout registered by the ARCore package.
+            var driver = cameraObject.AddComponent<TrackedPoseDriver>();
+            _cameraPosition = new InputAction("AR camera position", InputActionType.Value,
+                "<HandheldARInputDevice>/devicePosition", expectedControlType: "Vector3");
+            _cameraRotation = new InputAction("AR camera rotation", InputActionType.Value,
+                "<HandheldARInputDevice>/deviceRotation", expectedControlType: "Quaternion");
+            driver.positionInput = new InputActionProperty(_cameraPosition);
+            driver.rotationInput = new InputActionProperty(_cameraRotation);
+            driver.updateType = TrackedPoseDriver.UpdateType.UpdateAndBeforeRender;
+            _cameraPosition.Enable();
+            _cameraRotation.Enable();
+            camera.nearClipPlane = 0.05f;
+            camera.farClipPlane = 30f;
             cameraObject.AddComponent<ARCameraManager>();
             cameraObject.AddComponent<ARCameraBackground>();
             origin.CameraFloorOffsetObject = offset;
@@ -136,25 +193,56 @@ namespace Aiva.AivaAR
                 _addressKeyboard = null;
             }
 
+            if (_chatKeyboard != null)
+            {
+                if (_chatKeyboard.status != TouchScreenKeyboard.Status.Canceled) _chatDraft = _chatKeyboard.text;
+                if (_chatKeyboard.status != TouchScreenKeyboard.Status.Visible) _chatKeyboard = null;
+            }
+            if (!RawTracking) _stableSince = -1f;
+            else if (_stableSince < 0f) _stableSince = Time.unscaledTime;
+            var trackingState = $"{ARSession.state}/{ARSession.notTrackingReason}/{(_anchor != null ? _anchor.trackingState.ToString() : "unplaced")}";
+            if (trackingState != _lastTrackingState)
+            {
+                Debug.Log($"AIVA AR tracking: {trackingState}; avatar height {_avatarHeight:F2} m.");
+                _lastTrackingState = trackingState;
+            }
+            LogTrackingPose();
+            UpdateDrive();
             UpdateMouth();
             UpdateFloorIndicators();
             UpdatePlaneStatus();
             if (_anchor != null && !_selecting && !_placing)
             {
                 var tracked = TrackingReady && _anchor.trackingState == TrackingState.Tracking;
-                _avatarRoot.SetActive(tracked);
-                _status = !tracked ? "Tracking lost. Slowly scan the room to recover AIVA's position."
-                    : _walkingMode ? "Tap the outlined surface to walk there."
+                _avatarRoot.SetActive(tracked && (_cubeMode || _loadedModel != null));
+                _status = !tracked ? TrackingMessage
+                    : _cubeMode ? "Cube anchored in space. Move around it slowly."
+                    : _driving ? "Driving: release the arrows to stop."
                     : $"Placed: {_avatarHeight:0.00} m tall. Use Place / Move to reposition.";
             }
 
-            if (_addressKeyboard != null) return;
+            if (_addressKeyboard != null || _chatKeyboard != null) return;
             if (Touch.activeTouches.Count == 0 || Touch.activeTouches[0].phase != TouchPhase.Began) return;
             var touch = Touch.activeTouches[0];
             if (touch.screenPosition.y < FooterHeight
                 || touch.screenPosition.y > Screen.height - ConnectionPanelHeight) return;
             if (_selecting) PlaceAt(touch.screenPosition);
-            else if (_walkingMode) WalkAt(touch.screenPosition);
+        }
+
+        private void LogTrackingPose()
+        {
+            if (Time.unscaledTime < _nextPoseLog) return;
+            _nextPoseLog = Time.unscaledTime + 2f;
+            var camera = Camera.main;
+            if (camera == null) return;
+            var bound = _cameraPosition != null && _cameraPosition.controls.Count > 0 &&
+                _cameraRotation != null && _cameraRotation.controls.Count > 0;
+            if (_selecting && !bound) _status = "AR camera input unavailable. Reset AR and try again.";
+            var anchor = _anchor != null ? _anchor.transform.localPosition : Vector3.zero;
+            var delta = _hasLoggedAnchor && _anchor != null ? Vector3.Distance(anchor, _lastLoggedAnchor) : 0f;
+            Debug.Log($"AIVA AR pose: bound={bound}, camera={camera.transform.localPosition:F3}, anchorLocal={anchor:F3}, anchorDelta2s={delta:F3}m, scale={_avatarRoot.transform.lossyScale:F3}, session={ARSession.state}, reason={ARSession.notTrackingReason}.");
+            _lastLoggedAnchor = anchor;
+            _hasLoggedAnchor = _anchor != null;
         }
 
         private LineRenderer CreateIndicatorLine(string name, Transform parent, float width)
@@ -194,7 +282,7 @@ namespace Aiva.AivaAR
         private void UpdateFloorIndicators()
         {
             if (_placementIndicator == null) return;
-            var scanning = _planeManager != null && (_selecting || _walkingMode) && TrackingReady;
+            var scanning = !_cubeMode && _planeManager != null && (_selecting || _driving) && TrackingReady;
             foreach (var entry in _floorOutlines.ToArray())
             {
                 if (entry.Key == null || entry.Value == null)
@@ -243,9 +331,14 @@ namespace Aiva.AivaAR
 
         private void UpdatePlaneStatus()
         {
-            if (_avatarError != null) { _status = _avatarError; return; }
+            if (!_cubeMode && _avatarError != null) { _status = _avatarError; return; }
             if (_planeManager == null || !_selecting || _placing) return;
-            if (!TrackingReady) { _status = "Tracking not ready. Move slowly over a textured floor."; return; }
+            if (!TrackingReady) { _status = TrackingMessage; return; }
+            if (_cubeMode)
+            {
+                _status = "Cube test: tap anywhere to place 1.5 m away. No floor needed.";
+                return;
+            }
             if (_placementIndicator != null && _placementIndicator.gameObject.activeSelf)
             {
                 _status = "Floor found. Tap inside the outline to place AIVA.";
@@ -281,6 +374,10 @@ namespace Aiva.AivaAR
                 _replies.TextArrived -= AnimateReply;
                 _replies.ReplyInterrupted -= StopReplyAnimation;
             }
+            _cameraPosition?.Dispose();
+            _cameraRotation?.Dispose();
+            if (_avatarRoot != null) Destroy(_avatarRoot);
+            if (_cubeMaterial != null) Destroy(_cubeMaterial);
             if (_placementIndicator != null) Destroy(_placementIndicator.gameObject);
             if (_floorIndicatorMaterial != null) Destroy(_floorIndicatorMaterial);
             if (EnhancedTouchSupport.enabled) EnhancedTouchSupport.Disable();
@@ -288,16 +385,27 @@ namespace Aiva.AivaAR
 
         private async void PlaceAt(Vector2 screenPoint)
         {
-            if (!_avatarReady || !_selecting || _placing || !TrackingReady || _avatarError != null || _anchorManager.subsystem?.running != true) return;
-            if (!TryFloorHit(screenPoint, out var pose))
-            {
-                _status = "No floor found there. Move the phone slowly and try again.";
-                return;
-            }
-
-            var plane = _planeManager.GetPlane(Hits.Find(hit => hit.pose.position == pose.position).trackableId);
-            if (plane == null) return;
+            if ((!_cubeMode && !_avatarReady) || !_selecting || _placing || !TrackingReady || (!_cubeMode && _avatarError != null) || _anchorManager.subsystem?.running != true) return;
             var camera = Camera.main;
+            if (camera == null) return;
+            Pose pose;
+            ARPlane plane = null;
+            if (_cubeMode)
+            {
+                var ray = camera.ScreenPointToRay(screenPoint);
+                // Position is captured once and anchored in world space, not parented to the camera.
+                pose = new Pose(ray.GetPoint(1.5f), Quaternion.identity);
+            }
+            else
+            {
+                if (!TryFloorHit(screenPoint, out pose))
+                {
+                    _status = "No floor found there. Move the phone slowly and try again.";
+                    return;
+                }
+                plane = _planeManager.GetPlane(Hits.Find(hit => hit.pose.position == pose.position).trackableId);
+                if (plane == null) return;
+            }
             var towardCamera = camera == null ? Vector3.forward : camera.transform.position - pose.position;
             towardCamera.y = 0f;
             if (towardCamera.sqrMagnitude > 0.001f)
@@ -309,7 +417,7 @@ namespace Aiva.AivaAR
             _status = "Anchoring AIVA…";
             try
             {
-                var newAnchor = _anchorManager.subsystem.subsystemDescriptor.supportsTrackableAttachments
+                var newAnchor = plane != null && _anchorManager.subsystem.subsystemDescriptor.supportsTrackableAttachments
                     ? _anchorManager.AttachAnchor(plane, pose) : null;
                 if (newAnchor == null)
                 {
@@ -325,12 +433,15 @@ namespace Aiva.AivaAR
 
                 var previous = _anchor;
                 _anchor = newAnchor;
+                _hasLoggedAnchor = false;
                 _placedPlane = plane;
                 _selecting = false;
-                _walkingMode = false;
+                _driving = false;
                 _actions.StopMovement();
                 _avatarRoot.transform.SetParent(_anchor.transform, false);
                 _avatarRoot.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+                _avatarRoot.transform.localScale = Vector3.one * (_cubeMode ? 1f : _avatarHeight / 1.65f);
+                Debug.Log($"AIVA AR placed: anchor={_anchor.transform.position}, camera={Camera.main.transform.position}, avatarScale={_avatarRoot.transform.lossyScale}, height={_avatarHeight:F2} m.");
                 _avatarRoot.SetActive(true);
                 if (previous != null && !_anchorManager.TryRemoveAnchor(previous))
                     Destroy(previous.gameObject);
@@ -352,21 +463,96 @@ namespace Aiva.AivaAR
             }
         }
 
-        private void WalkAt(Vector2 screenPoint)
+        private void ResetTracking()
         {
-            if (!TrackingReady || _anchor == null || _anchor.trackingState != TrackingState.Tracking ||
-                _placedPlane == null || !TryFloorHit(screenPoint, out var pose)) return;
+            if (_placing) return;
+            _actions.StopMovement();
+            _avatarRoot.SetActive(false);
+            // Detach before the session destroys its old anchors and trackables.
+            _avatarRoot.transform.SetParent(null, true);
+            _anchor = null;
+            _placedPlane = null;
+            _selecting = true;
+            _driving = false;
+            _stableSince = -1f;
+            _planeSearchStarted = 0f;
+            _session.Reset();
+            _status = "AR reset. Slowly scan the floor and nearby textured objects.";
+        }
+
+        private Rect DrivePadRect
+        {
+            get
+            {
+                var size = 144f * UiScale;
+                return new Rect(Screen.width - size - 16f,
+                    Screen.height - ActionButtonHeight - 28f - size, size, size);
+            }
+        }
+
+        private void UpdateDrive()
+        {
+            _driveInput = Vector2.zero;
+            if (!_cubeMode && _addressKeyboard == null && _chatKeyboard == null && !_selecting && !_placing && _avatarReady && TrackingReady && _anchor != null)
+            {
+                var pad = DrivePadRect;
+                foreach (var touch in Touch.activeTouches)
+                {
+                    if (touch.phase == TouchPhase.Ended || touch.phase == TouchPhase.Canceled) continue;
+                    var point = new Vector2(touch.screenPosition.x, Screen.height - touch.screenPosition.y);
+                    if (pad.Contains(point)) { ReadDriveCell(point, pad); break; }
+                }
+                if (Mouse.current != null && Mouse.current.leftButton.isPressed)
+                {
+                    var mouse = Mouse.current.position.ReadValue();
+                    var point = new Vector2(mouse.x, Screen.height - mouse.y);
+                    if (pad.Contains(point)) ReadDriveCell(point, pad);
+                }
+            }
+            if (_driveInput == Vector2.zero)
+            {
+                if (_driving) _actions.StopMovement();
+                _driving = false;
+                return;
+            }
+            _driving = true;
+            _actions.DriveStep(_driveInput.y, _driveInput.x, CanDriveTo);
+        }
+
+        private void ReadDriveCell(Vector2 point, Rect pad)
+        {
+            var column = Mathf.Clamp((int)((point.x - pad.x) / (pad.width / 3f)), 0, 2);
+            var row = Mathf.Clamp((int)((point.y - pad.y) / (pad.height / 3f)), 0, 2);
+            _driveInput = new Vector2(column - 1, 1 - row);
+        }
+
+        private bool CanDriveTo(Vector3 destination)
+        {
+            if (_placedPlane == null) return false;
             var floor = _placedPlane;
             while (floor.subsumedBy != null) floor = floor.subsumedBy;
-            var start = _avatarRoot.transform.position;
-            if (Mathf.Abs(pose.position.y - start.y) > 0.1f) return;
-            // Validate the whole path within the selected detected surface, not only the endpoint.
-            for (var t = 0; t <= 20; t++)
+            if (floor.trackingState != TrackingState.Tracking) return false;
+            var point = floor.transform.InverseTransformPoint(destination);
+            return InsideSurface(floor, new Vector2(point.x, point.z));
+        }
+
+        private void DrawDrivePad(GUIStyle buttonStyle)
+        {
+            var pad = DrivePadRect;
+            var cell = pad.width / 3f;
+            var labels = new[] { "↖", "↑", "↗", "←", "STOP", "→", "↙", "↓", "↘" };
+            var style = new GUIStyle(buttonStyle) { fontSize = Mathf.RoundToInt(26f * UiScale) };
+            var previous = GUI.color;
+            for (var row = 0; row < 3; row++)
+            for (var column = 0; column < 3; column++)
             {
-                var point = floor.transform.InverseTransformPoint(Vector3.Lerp(start, pose.position, t / 20f));
-                if (!InsideSurface(floor, new Vector2(point.x, point.z))) return;
+                var active = _driving && _driveInput == new Vector2(column - 1, 1 - row);
+                GUI.color = active ? new Color(0.3f, 1f, 0.8f) : previous;
+                if (row == 1 && column == 1) style.fontSize = Mathf.RoundToInt(13f * UiScale);
+                else style.fontSize = Mathf.RoundToInt(26f * UiScale);
+                GUI.Box(new Rect(pad.x + column * cell, pad.y + row * cell, cell - 3f, cell - 3f), labels[row * 3 + column], style);
             }
-            _actions.WalkTo(new Vector3(pose.position.x, start.y, pose.position.z));
+            GUI.color = previous;
         }
 
         private static bool InsideSurface(ARPlane plane, Vector2 point)
@@ -400,26 +586,41 @@ namespace Aiva.AivaAR
             };
             GUI.Box(new Rect(16, 16, Screen.width - 32, 76 * scale), _status, style);
 
+            if (_cubeMode)
+            {
+                DrawCubeControls(style, buttonStyle);
+                return;
+            }
             DrawReplyControls(style, buttonStyle);
 
             var buttonWidth = (Screen.width - 48) / 3f;
             var buttonHeight = ActionButtonHeight;
             var y = Screen.height - buttonHeight - 20f;
-            var toolbarY = y - 76f * scale;
+            var toolbarY = DrivePadRect.y - 34f * scale;
             GUI.Label(new Rect(16, toolbarY, 160f * scale, 30f * scale), $"Height {_avatarHeight:0.00} m");
-            _avatarHeight = GUI.HorizontalSlider(new Rect(160f * scale, toolbarY + 10f * scale,
+            var heightEnabled = GUI.enabled;
+            GUI.enabled = heightEnabled && _selecting && !_placing;
+            var chosenHeight = GUI.HorizontalSlider(new Rect(160f * scale, toolbarY + 10f * scale,
                 Mathf.Max(80f, Screen.width - 180f * scale), 28f * scale), _avatarHeight, 1.4f, 2.1f);
-            _avatarRoot.transform.localScale = Vector3.one * (_avatarHeight / 1.65f);
-            if (GUI.Button(new Rect(16, toolbarY + 32f * scale, Screen.width - 32, 36f * scale),
-                _walkingMode ? "Stop walking" : "Walk: tap a destination", buttonStyle) && _anchor != null && !_selecting)
+            GUI.enabled = heightEnabled;
+            if (_selecting && !_placing && !Mathf.Approximately(chosenHeight, _avatarHeight))
             {
-                _walkingMode = !_walkingMode;
-                _actions.StopMovement();
+                _avatarHeight = chosenHeight;
+                _avatarRoot.transform.localScale = Vector3.one * (_cubeMode ? 1f : _avatarHeight / 1.65f);
             }
+            DrawDrivePad(buttonStyle);
+            var leftWidth = Mathf.Max(80f, DrivePadRect.x - 28f);
+            if (GUI.Button(new Rect(16, DrivePadRect.y, leftWidth, 44f * scale), "Cube test", buttonStyle) && !_placing)
+                SetCubeMode(true);
+            var guiEnabled = GUI.enabled;
+            GUI.enabled = !_placing;
+            if (GUI.Button(new Rect(16, DrivePadRect.y + 88f * scale, leftWidth, 44f * scale), "Reset AR", buttonStyle))
+                ResetTracking();
+            GUI.enabled = guiEnabled;
             if (GUI.Button(new Rect(12, y, buttonWidth, buttonHeight), "Place / Move", buttonStyle))
             {
                 _selecting = true;
-                _walkingMode = false;
+                _driving = false;
                 _actions.StopMovement();
                 _avatarRoot.SetActive(false);
                 _planeSearchStarted = 0f;
@@ -435,6 +636,48 @@ namespace Aiva.AivaAR
             }
         }
 
+        private void SetCubeMode(bool cube)
+        {
+            _actions.StopMovement();
+            _driving = false;
+            _cubeMode = cube;
+            _planeManager.enabled = !cube;
+            _actions.enabled = !cube;
+            _testCube.SetActive(cube);
+            if (_loadedModel != null) _loadedModel.SetActive(!cube);
+            _avatarRoot.transform.localScale = Vector3.one * (cube ? 1f : _avatarHeight / 1.65f);
+            if (cube) _replies.Disconnect();
+            else if (_loadedModel == null && !_vrmLoading)
+            {
+                _avatarReady = false;
+                _avatarError = null;
+                _vrmLoading = true;
+                _loader.LoadInto(_avatarRoot.transform);
+            }
+        }
+
+        private void DrawCubeControls(GUIStyle style, GUIStyle buttonStyle)
+        {
+            var scale = UiScale;
+            var distance = _anchor != null && Camera.main != null
+                ? Vector3.Distance(Camera.main.transform.position, _anchor.transform.position).ToString("0.00") + " m"
+                : "not placed";
+            GUI.Box(new Rect(16, 24 + 76f * scale, Screen.width - 32, 92f * scale),
+                $"CUBE TEST • fixed 20 × 20 × 20 cm\nDistance: {distance}\nTracking: {ARSession.state} / {ARSession.notTrackingReason}", style);
+            var width = (Screen.width - 48f) / 3f;
+            var y = Screen.height - ActionButtonHeight - 20f;
+            GUI.enabled = !_placing;
+            if (GUI.Button(new Rect(12, y, width, ActionButtonHeight), "Place / Move", buttonStyle))
+            {
+                _selecting = true;
+                _avatarRoot.SetActive(false);
+                _planeSearchStarted = 0f;
+            }
+            if (GUI.Button(new Rect(24 + width, y, width, ActionButtonHeight), "Reset AR", buttonStyle)) ResetTracking();
+            if (GUI.Button(new Rect(36 + width * 2f, y, width, ActionButtonHeight), "Show Grace", buttonStyle)) SetCubeMode(false);
+            GUI.enabled = true;
+        }
+
         private void DrawReplyControls(GUIStyle statusStyle, GUIStyle buttonStyle)
         {
             var width = Screen.width - 32f;
@@ -444,7 +687,7 @@ namespace Aiva.AivaAR
             var addressRect = new Rect(16, y, width - connectWidth - 8f, height);
             var addressLabel = string.IsNullOrEmpty(_telepathyAddress) ? "Telepathy HTTPS address" : _telepathyAddress;
             var previous = GUI.enabled;
-            GUI.enabled = !_replies.Active && _addressKeyboard == null;
+            GUI.enabled = !_replies.Active && _addressKeyboard == null && _chatKeyboard == null;
             if (TouchScreenKeyboard.isSupported)
             {
                 if (GUI.Button(addressRect, addressLabel, buttonStyle))
@@ -463,6 +706,43 @@ namespace Aiva.AivaAR
                 else _replies.Connect(_telepathyAddress);
             }
             GUI.Box(new Rect(16, y + height + 4f, width, 32f * UiScale), _replies.Status, statusStyle);
+
+            var replyY = y + height + 40f * UiScale;
+            var replyRect = new Rect(16, replyY, width, 126f * UiScale);
+            GUI.Box(replyRect, "");
+            var textStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = Mathf.RoundToInt(21f * UiScale), wordWrap = true, richText = false
+            };
+            var reply = string.IsNullOrEmpty(_replies.ReplyText) ? "Grace is thinking…" : _replies.ReplyText;
+            if (_displayedReply != reply) { _displayedReply = reply; _replyScroll.y = float.MaxValue; }
+            var contentWidth = width - 44f;
+            var contentHeight = textStyle.CalcHeight(new GUIContent(reply), contentWidth);
+            _replyScroll = GUI.BeginScrollView(replyRect, _replyScroll,
+                new Rect(0, 0, contentWidth, Mathf.Max(contentHeight + 12f, replyRect.height - 1f)));
+            GUI.Label(new Rect(8, 4, contentWidth - 8f, contentHeight + 4f), reply, textStyle);
+            GUI.EndScrollView();
+
+            var inputY = replyY + replyRect.height + 6f * UiScale;
+            var sendWidth = 80f * UiScale;
+            var inputRect = new Rect(16, inputY, width - sendWidth - 8f, 42f * UiScale);
+            GUI.enabled = previous && !_replies.Sending && _addressKeyboard == null;
+            if (TouchScreenKeyboard.isSupported)
+            {
+                if (GUI.Button(inputRect, string.IsNullOrEmpty(_chatDraft) ? "Type a message…" : _chatDraft, buttonStyle))
+                    _chatKeyboard = TouchScreenKeyboard.Open(_chatDraft, TouchScreenKeyboardType.Default,
+                        false, true, false, false, "Message Grace", 2000);
+            }
+            else _chatDraft = GUI.TextField(inputRect, _chatDraft, 2000);
+            GUI.enabled = previous && _replies.Connected && !_replies.Sending &&
+                _chatKeyboard == null && _addressKeyboard == null && !string.IsNullOrWhiteSpace(_chatDraft);
+            if (GUI.Button(new Rect(24 + width - sendWidth, inputY, sendWidth, inputRect.height),
+                _replies.Sending ? "Sending" : "Send", buttonStyle))
+            {
+                var submitted = _chatDraft;
+                _replies.SendText(submitted, success => { if (success && _chatDraft == submitted) _chatDraft = ""; });
+            }
+            GUI.enabled = previous;
         }
     }
 }
