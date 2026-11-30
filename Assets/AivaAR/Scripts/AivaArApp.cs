@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.EnhancedTouch;
@@ -97,6 +98,8 @@ namespace Aiva.AivaAR
             originObject.SetActive(true);
         }
 
+        private float _planeSearchStarted;
+
         private void Update()
         {
             if (_addressKeyboard != null && _addressKeyboard.status != TouchScreenKeyboard.Status.Visible)
@@ -107,12 +110,38 @@ namespace Aiva.AivaAR
             }
 
             UpdateMouth();
+            UpdatePlaneStatus();
+
             if (_addressKeyboard != null) return;
             if (Touch.activeTouches.Count == 0 || Touch.activeTouches[0].phase != TouchPhase.Began) return;
             var touch = Touch.activeTouches[0];
             if (touch.screenPosition.y < ActionButtonHeight + 20f
                 || touch.screenPosition.y > Screen.height - ConnectionPanelHeight) return;
             PlaceAt(touch.screenPosition);
+        }
+
+        private void UpdatePlaneStatus()
+        {
+            if (_planeManager == null || !_planeManager.enabled) return;
+            bool hasPlane = false;
+            foreach (var _ in _planeManager.trackables)
+            {
+                hasPlane = true;
+                break;
+            }
+            if (hasPlane)
+            {
+                if (!_status.Contains("Tap the floor"))
+                    _status = "Tap the floor where the chamber should stand.";
+                return;
+            }
+            if (_planeSearchStarted == 0f)
+                _planeSearchStarted = Time.time;
+            var elapsed = Time.time - _planeSearchStarted;
+            if (elapsed < 15f)
+                _status = $"Scanning floor... move the phone slowly ({elapsed:0}s)";
+            else
+                _status = "No floor detected. Try a more textured surface (mat, rug, wood, tile grout).";
         }
 
         private void AnimateReply() => _talkUntil = Time.unscaledTime + 0.28f;
@@ -182,6 +211,7 @@ namespace Aiva.AivaAR
                     Destroy(previous.gameObject);
                 _status = "AIVA’s chamber is anchored here for this AR session.";
                 _planeManager.enabled = false;
+                _planeSearchStarted = 0f;
             }
             catch (System.Exception error)
             {
@@ -207,29 +237,35 @@ namespace Aiva.AivaAR
                 wordWrap = true,
                 padding = new RectOffset(18, 18, 12, 12)
             };
+            var buttonStyle = new GUIStyle(GUI.skin.button)
+            {
+                fontSize = Mathf.RoundToInt(22f * scale),
+                alignment = TextAnchor.MiddleCenter
+            };
             GUI.Box(new Rect(16, 16, Screen.width - 32, 76 * scale), _status, style);
 
-            DrawReplyControls(style);
+            DrawReplyControls(style, buttonStyle);
 
             var buttonWidth = (Screen.width - 48) / 3f;
             var buttonHeight = ActionButtonHeight;
             var y = Screen.height - buttonHeight - 20f;
-            if (GUI.Button(new Rect(12, y, buttonWidth, buttonHeight), "Place / Move"))
+            if (GUI.Button(new Rect(12, y, buttonWidth, buttonHeight), "Place / Move", buttonStyle))
             {
                 _planeManager.enabled = true;
+                _planeSearchStarted = 0f;
                 _status = "Tap the floor where the chamber should stand.";
             }
-            if (GUI.Button(new Rect(24 + buttonWidth, y, buttonWidth, buttonHeight), "Wave"))
+            if (GUI.Button(new Rect(24 + buttonWidth, y, buttonWidth, buttonHeight), "Wave", buttonStyle))
             {
                 _chamber.Actions.Wave();
             }
-            if (GUI.Button(new Rect(36 + buttonWidth * 2, y, buttonWidth, buttonHeight), "Turn"))
+            if (GUI.Button(new Rect(36 + buttonWidth * 2, y, buttonWidth, buttonHeight), "Turn", buttonStyle))
             {
                 _chamber.Actions.TurnAround();
             }
         }
 
-        private void DrawReplyControls(GUIStyle statusStyle)
+        private void DrawReplyControls(GUIStyle statusStyle, GUIStyle buttonStyle)
         {
             var width = Screen.width - 32f;
             var y = 20f + 76f * UiScale;
@@ -241,7 +277,7 @@ namespace Aiva.AivaAR
             GUI.enabled = !_replies.Active && _addressKeyboard == null;
             if (TouchScreenKeyboard.isSupported)
             {
-                if (GUI.Button(addressRect, addressLabel))
+                if (GUI.Button(addressRect, addressLabel, buttonStyle))
                     _addressKeyboard = TouchScreenKeyboard.Open(_telepathyAddress, TouchScreenKeyboardType.URL);
             }
             else
@@ -251,7 +287,7 @@ namespace Aiva.AivaAR
 
             GUI.enabled = previous;
             if (GUI.Button(new Rect(16f + width - connectWidth, y, connectWidth, height),
-                _replies.Active ? "Disconnect" : "Connect"))
+                _replies.Active ? "Disconnect" : "Connect", buttonStyle))
             {
                 if (_replies.Active) _replies.Disconnect();
                 else _replies.Connect(_telepathyAddress);
