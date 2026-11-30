@@ -23,7 +23,7 @@ Persistent recognition of the exact lab corner after fully closing the app will 
 6. Connect an ARCore-supported Android phone with USB debugging enabled.
 7. Use **File > Build Profiles**, select Android, then **Build and Run**.
 
-The first launch needs camera permission. Move the phone slowly until a floor is detected, then tap where AIVA's chamber should stand.
+The first launch needs camera permission. Move the phone slowly over a well-lit, textured floor. Cyan outlines show tracked horizontal surfaces, and a cyan ring appears when the center of the camera view points at one. Tap inside an outline to place the chamber. Tap **Place / Move** to show the indicators again and choose a new position.
 
 ## Mirror AIVA's WebUI replies
 

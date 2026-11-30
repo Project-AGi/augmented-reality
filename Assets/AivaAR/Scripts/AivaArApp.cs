@@ -24,6 +24,9 @@ namespace Aiva.AivaAR
         private ARPlaneManager _planeManager;
         private ARAnchorManager _anchorManager;
         private ARAnchor _anchor;
+        private Material _floorIndicatorMaterial;
+        private LineRenderer _placementIndicator;
+        private readonly Dictionary<ARPlane, LineRenderer> _floorOutlines = new();
         private bool _placing;
         private AivaChamber _chamber;
         private AivaVrmLoader _loader;
@@ -73,6 +76,7 @@ namespace Aiva.AivaAR
             var origin = originObject.AddComponent<XROrigin>();
             _raycastManager = originObject.AddComponent<ARRaycastManager>();
             _planeManager = originObject.AddComponent<ARPlaneManager>();
+            _planeManager.requestedDetectionMode = PlaneDetectionMode.Horizontal;
             _anchorManager = originObject.AddComponent<ARAnchorManager>();
 
             var offset = new GameObject("Camera Offset");
@@ -96,6 +100,16 @@ namespace Aiva.AivaAR
             origin.CameraFloorOffsetObject = offset;
             origin.Camera = camera;
             originObject.SetActive(true);
+
+            var shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+            if (shader != null)
+            {
+                _floorIndicatorMaterial = new Material(shader);
+                _placementIndicator = CreateIndicatorLine("Placement target", null, 0.015f);
+                _placementIndicator.loop = true;
+                _placementIndicator.positionCount = 48;
+                _placementIndicator.gameObject.SetActive(false);
+            }
         }
 
         private float _planeSearchStarted;
@@ -110,6 +124,7 @@ namespace Aiva.AivaAR
             }
 
             UpdateMouth();
+            UpdateFloorIndicators();
             UpdatePlaneStatus();
 
             if (_addressKeyboard != null) return;
@@ -120,28 +135,97 @@ namespace Aiva.AivaAR
             PlaceAt(touch.screenPosition);
         }
 
-        private void UpdatePlaneStatus()
+        private LineRenderer CreateIndicatorLine(string name, Transform parent, float width)
         {
-            if (_planeManager == null || !_planeManager.enabled) return;
-            bool hasPlane = false;
-            foreach (var _ in _planeManager.trackables)
+            var indicator = new GameObject(name);
+            if (parent != null) indicator.transform.SetParent(parent, false);
+            var line = indicator.AddComponent<LineRenderer>();
+            line.useWorldSpace = false;
+            line.sharedMaterial = _floorIndicatorMaterial;
+            line.startColor = line.endColor = new Color(0.15f, 1f, 0.8f, 1f);
+            line.startWidth = line.endWidth = width;
+            line.numCapVertices = 4;
+            return line;
+        }
+
+        private bool TryFloorHit(Vector2 screenPoint, out Pose pose)
+        {
+            pose = default;
+            if (!_raycastManager.Raycast(screenPoint, Hits, TrackableType.PlaneWithinPolygon)) return false;
+            foreach (var hit in Hits)
             {
-                hasPlane = true;
-                break;
+                var plane = _planeManager.GetPlane(hit.trackableId);
+                if (plane == null || plane.trackingState != TrackingState.Tracking ||
+                    plane.alignment != PlaneAlignment.HorizontalUp) continue;
+                pose = hit.pose;
+                return true;
             }
-            if (hasPlane)
+            return false;
+        }
+
+        private void UpdateFloorIndicators()
+        {
+            if (_placementIndicator == null) return;
+            var scanning = _planeManager != null && _planeManager.enabled;
+            foreach (var entry in _floorOutlines.ToArray())
             {
-                if (!_status.Contains("Tap the floor"))
-                    _status = "Tap the floor where the chamber should stand.";
+                if (entry.Key == null || entry.Value == null)
+                {
+                    _floorOutlines.Remove(entry.Key);
+                    continue;
+                }
+                entry.Value.gameObject.SetActive(false);
+            }
+
+            if (scanning)
+            {
+                foreach (var plane in _planeManager.trackables)
+                {
+                    if (plane.trackingState != TrackingState.Tracking ||
+                        plane.alignment != PlaneAlignment.HorizontalUp || plane.boundary.Length < 3) continue;
+                    if (!_floorOutlines.TryGetValue(plane, out var line) || line == null)
+                    {
+                        line = CreateIndicatorLine("Detected floor outline", plane.transform, 0.008f);
+                        line.loop = true;
+                        _floorOutlines[plane] = line;
+                    }
+                    var boundary = plane.boundary;
+                    line.positionCount = boundary.Length;
+                    for (var i = 0; i < boundary.Length; i++)
+                        line.SetPosition(i, new Vector3(boundary[i].x, 0.01f, boundary[i].y));
+                    line.gameObject.SetActive(true);
+                }
+            }
+
+            var center = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
+            if (!scanning || _placing || !TryFloorHit(center, out var pose))
+            {
+                _placementIndicator.gameObject.SetActive(false);
                 return;
             }
-            if (_planeSearchStarted == 0f)
-                _planeSearchStarted = Time.time;
+
+            _placementIndicator.transform.SetPositionAndRotation(pose.position + Vector3.up * 0.015f, Quaternion.identity);
+            for (var i = 0; i < _placementIndicator.positionCount; i++)
+            {
+                var angle = 2f * Mathf.PI * i / _placementIndicator.positionCount;
+                _placementIndicator.SetPosition(i, new Vector3(Mathf.Cos(angle) * 0.18f, 0f, Mathf.Sin(angle) * 0.18f));
+            }
+            _placementIndicator.gameObject.SetActive(true);
+        }
+
+        private void UpdatePlaneStatus()
+        {
+            if (_planeManager == null || !_planeManager.enabled || _placing) return;
+            if (_placementIndicator != null && _placementIndicator.gameObject.activeSelf)
+            {
+                _status = "Floor found. Tap inside the outline to place the chamber.";
+                return;
+            }
+            if (_planeSearchStarted == 0f) _planeSearchStarted = Time.time;
             var elapsed = Time.time - _planeSearchStarted;
-            if (elapsed < 15f)
-                _status = $"Scanning floor... move the phone slowly ({elapsed:0}s)";
-            else
-                _status = "No floor detected. Try a more textured surface (mat, rug, wood, tile grout).";
+            _status = elapsed < 15f
+                ? "Scanning... slowly point the center of your screen at the floor."
+                : "No floor at the center. Try a well-lit, textured floor and move slowly.";
         }
 
         private void AnimateReply() => _talkUntil = Time.unscaledTime + 0.28f;
@@ -167,6 +251,8 @@ namespace Aiva.AivaAR
                 _replies.TextArrived -= AnimateReply;
                 _replies.ReplyInterrupted -= StopReplyAnimation;
             }
+            if (_placementIndicator != null) Destroy(_placementIndicator.gameObject);
+            if (_floorIndicatorMaterial != null) Destroy(_floorIndicatorMaterial);
             _positionAction?.Dispose();
             _rotationAction?.Dispose();
             if (EnhancedTouchSupport.enabled) EnhancedTouchSupport.Disable();
@@ -175,13 +261,12 @@ namespace Aiva.AivaAR
         private async void PlaceAt(Vector2 screenPoint)
         {
             if (_placing || _anchorManager.subsystem?.running != true) return;
-            if (!_raycastManager.Raycast(screenPoint, Hits, TrackableType.PlaneWithinPolygon))
+            if (!TryFloorHit(screenPoint, out var pose))
             {
                 _status = "No floor found there. Move the phone slowly and try again.";
                 return;
             }
 
-            var pose = Hits[0].pose;
             var camera = Camera.main;
             var towardCamera = camera == null ? Vector3.forward : camera.transform.position - pose.position;
             towardCamera.y = 0f;
