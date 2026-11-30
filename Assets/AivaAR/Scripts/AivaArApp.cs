@@ -28,7 +28,9 @@ namespace Aiva.AivaAR
         private LineRenderer _placementIndicator;
         private readonly Dictionary<ARPlane, LineRenderer> _floorOutlines = new();
         private bool _placing;
-        private AivaChamber _chamber;
+        private GameObject _avatarRoot;
+        private AivaActionController _actions;
+        private string _avatarError;
         private AivaVrmLoader _loader;
         private AivaReplyStream _replies;
         private VRMBlendShapeProxy _face;
@@ -48,8 +50,9 @@ namespace Aiva.AivaAR
         {
             EnhancedTouchSupport.Enable();
             CreateArRig();
-            _chamber = AivaChamber.Create();
-            _chamber.gameObject.SetActive(false);
+            _avatarRoot = new GameObject("AIVA Avatar");
+            _actions = _avatarRoot.AddComponent<AivaActionController>();
+            _avatarRoot.SetActive(false);
             _replies = gameObject.AddComponent<AivaReplyStream>();
             _replies.TextArrived += AnimateReply;
             _replies.ReplyInterrupted += StopReplyAnimation;
@@ -57,12 +60,12 @@ namespace Aiva.AivaAR
             _loader = gameObject.AddComponent<AivaVrmLoader>();
             _loader.Loaded += model =>
             {
-                _chamber.Actions.Bind(model);
+                _actions.Bind(model);
                 _face = model.GetComponent<VRMBlendShapeProxy>();
-                _status = "AIVA is ready. Tap a floor point to place her chamber.";
+                _avatarError = null;
             };
-            _loader.Failed += error => _status = error;
-            _loader.LoadInto(_chamber.ModelMount);
+            _loader.Failed += error => { _avatarError = error; _status = error; };
+            _loader.LoadInto(_avatarRoot.transform);
         }
 
         private void CreateArRig()
@@ -89,8 +92,8 @@ namespace Aiva.AivaAR
             camera.backgroundColor = Color.black;
             cameraObject.AddComponent<AudioListener>();
             var poseDriver = cameraObject.AddComponent<TrackedPoseDriver>();
-            _positionAction = new InputAction("AR camera position", InputActionType.Value, "<XRHMD>/centerEyePosition");
-            _rotationAction = new InputAction("AR camera rotation", InputActionType.Value, "<XRHMD>/centerEyeRotation");
+            _positionAction = new InputAction("AR camera position", InputActionType.Value, "<HandheldARInputDevice>/devicePosition");
+            _rotationAction = new InputAction("AR camera rotation", InputActionType.Value, "<HandheldARInputDevice>/deviceRotation");
             _positionAction.Enable();
             _rotationAction.Enable();
             poseDriver.positionInput = new InputActionProperty(_positionAction);
@@ -100,6 +103,12 @@ namespace Aiva.AivaAR
             origin.CameraFloorOffsetObject = offset;
             origin.Camera = camera;
             originObject.SetActive(true);
+
+            var lightObject = new GameObject("Avatar light");
+            var light = lightObject.AddComponent<Light>();
+            light.type = LightType.Directional;
+            light.intensity = 1f;
+            lightObject.transform.rotation = Quaternion.Euler(45f, -30f, 0f);
 
             var shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
             if (shader != null)
@@ -215,10 +224,11 @@ namespace Aiva.AivaAR
 
         private void UpdatePlaneStatus()
         {
+            if (_avatarError != null) { _status = _avatarError; return; }
             if (_planeManager == null || !_planeManager.enabled || _placing) return;
             if (_placementIndicator != null && _placementIndicator.gameObject.activeSelf)
             {
-                _status = "Floor found. Tap inside the outline to place the chamber.";
+                _status = "Floor found. Tap inside the outline to place AIVA.";
                 return;
             }
             if (_planeSearchStarted == 0f) _planeSearchStarted = Time.time;
@@ -276,25 +286,25 @@ namespace Aiva.AivaAR
             }
 
             _placing = true;
-            _status = "Anchoring AIVA’s chamber…";
+            _status = "Anchoring AIVA…";
             try
             {
                 var result = await _anchorManager.TryAddAnchorAsync(pose);
                 if (this == null) return;
                 if (!result.status.IsSuccess() || result.value == null)
                 {
-                    _status = "Could not anchor the chamber. Tap a detected floor point again.";
+                    _status = "Could not anchor AIVA. Tap a detected floor point again.";
                     return;
                 }
 
                 var previous = _anchor;
                 _anchor = result.value;
-                _chamber.transform.SetParent(_anchor.transform, false);
-                _chamber.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
-                _chamber.gameObject.SetActive(true);
+                _avatarRoot.transform.SetParent(_anchor.transform, false);
+                _avatarRoot.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+                _avatarRoot.SetActive(true);
                 if (previous != null && !_anchorManager.TryRemoveAnchor(previous))
                     Destroy(previous.gameObject);
-                _status = "AIVA’s chamber is anchored here for this AR session.";
+                _status = "AIVA is anchored here for this AR session.";
                 _planeManager.enabled = false;
                 _planeSearchStarted = 0f;
             }
@@ -302,7 +312,7 @@ namespace Aiva.AivaAR
             {
                 if (this != null)
                 {
-                    _status = "Could not anchor the chamber. Tap a detected floor point again.";
+                    _status = "Could not anchor AIVA. Tap a detected floor point again.";
                     Debug.LogWarning($"AIVA AR anchor placement failed: {error.Message}");
                 }
             }
@@ -342,11 +352,11 @@ namespace Aiva.AivaAR
             }
             if (GUI.Button(new Rect(24 + buttonWidth, y, buttonWidth, buttonHeight), "Wave", buttonStyle))
             {
-                _chamber.Actions.Wave();
+                _actions.Wave();
             }
             if (GUI.Button(new Rect(36 + buttonWidth * 2, y, buttonWidth, buttonHeight), "Turn", buttonStyle))
             {
-                _chamber.Actions.TurnAround();
+                _actions.TurnAround();
             }
         }
 

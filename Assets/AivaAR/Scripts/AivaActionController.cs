@@ -1,5 +1,6 @@
 using System.Collections;
 using UnityEngine;
+using VRM;
 
 namespace Aiva.AivaAR
 {
@@ -7,23 +8,44 @@ namespace Aiva.AivaAR
     {
         private Transform _model;
         private Animator _animator;
+        private static readonly BlendShapeKey Blink = BlendShapeKey.CreateFromPreset(BlendShapePreset.Blink);
+        private VRMBlendShapeProxy _face;
+        private Transform _chest;
+        private Transform _head;
+        private Quaternion _chestRest;
+        private Quaternion _headRest;
+        private Quaternion _modelRestRotation;
+        private float _nextBlink;
+        private float _blinkStarted = -1f;
+        private float _nextWave;
+        private float _nextGlance;
+        private float _glanceTarget;
+        private float _glance;
         private Transform _rightUpperArm;
         private Transform _rightLowerArm;
         private Quaternion _upperRest;
         private Quaternion _lowerRest;
-        private Vector3 _modelRestPosition;
         private Coroutine _action;
 
         public void Bind(GameObject model)
         {
             _model = model.transform;
-            _modelRestPosition = _model.localPosition;
+            _modelRestRotation = _model.localRotation;
+            _face = model.GetComponent<VRMBlendShapeProxy>();
+            _nextBlink = Time.time + Random.Range(2f, 5f);
+            _nextWave = Time.time + Random.Range(20f, 35f);
+            _nextGlance = Time.time + Random.Range(3f, 6f);
             _animator = model.GetComponent<Animator>();
             if (_animator == null || !_animator.isHuman)
             {
                 return;
             }
 
+            _chest = _animator.GetBoneTransform(HumanBodyBones.Chest);
+            if (_chest == null) _chest = _animator.GetBoneTransform(HumanBodyBones.Spine);
+            _head = _animator.GetBoneTransform(HumanBodyBones.Head);
+            if (_chest != null) _chestRest = _chest.localRotation;
+            if (_head != null) _headRest = _head.localRotation;
             _rightUpperArm = _animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
             _rightLowerArm = _animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
             if (_rightUpperArm != null) _upperRest = _rightUpperArm.localRotation;
@@ -33,21 +55,62 @@ namespace Aiva.AivaAR
         private void LateUpdate()
         {
             if (_model == null) return;
-            var bob = Mathf.Sin(Time.time * 0.8f) * 0.012f;
-            _model.localPosition = _modelRestPosition + Vector3.up * bob;
+            var now = Time.time;
+            // Small chest movement suggests breathing without moving the anchored feet.
+            if (_chest != null)
+                _chest.localRotation = _chestRest * Quaternion.Euler(Mathf.Sin(now * 1.15f) * 1.2f, 0f, 0f);
+
+            if (now >= _nextGlance)
+            {
+                _glanceTarget = Random.value < 0.45f ? 0f : Random.Range(-12f, 12f);
+                _nextGlance = now + Random.Range(3f, 7f);
+            }
+            _glance = Mathf.MoveTowards(_glance, _glanceTarget, Time.deltaTime * 8f);
+            if (_head != null) _head.localRotation = _headRest * Quaternion.Euler(0f, _glance, 0f);
+
+            if (_face != null && _face.isActiveAndEnabled)
+            {
+                if (_blinkStarted < 0f && now >= _nextBlink) _blinkStarted = now;
+                if (_blinkStarted >= 0f)
+                {
+                    var progress = (now - _blinkStarted) / 0.18f;
+                    _face.ImmediatelySetValue(Blink, Mathf.Clamp01(1f - Mathf.Abs(progress * 2f - 1f)));
+                    if (progress >= 1f)
+                    {
+                        _blinkStarted = -1f;
+                        _nextBlink = now + Random.Range(2.5f, 6f);
+                    }
+                }
+            }
+            if (_action == null && now >= _nextWave)
+            {
+                _nextWave = now + Random.Range(25f, 45f);
+                Wave();
+            }
+        }
+
+        private void StopAction()
+        {
+            if (_action != null) StopCoroutine(_action);
+            _action = null;
+            if (_model != null) _model.localRotation = _modelRestRotation;
+            if (_rightUpperArm != null) _rightUpperArm.localRotation = _upperRest;
+            if (_rightLowerArm != null) _rightLowerArm.localRotation = _lowerRest;
         }
 
         public void Wave()
         {
             if (_rightUpperArm == null || _rightLowerArm == null) return;
-            if (_action != null) StopCoroutine(_action);
+            StopAction();
+            _nextWave = Time.time + Random.Range(25f, 45f);
             _action = StartCoroutine(WaveRoutine());
         }
 
         public void TurnAround()
         {
             if (_model == null) return;
-            if (_action != null) StopCoroutine(_action);
+            StopAction();
+            _nextWave = Time.time + Random.Range(25f, 45f);
             _action = StartCoroutine(TurnRoutine());
         }
 
