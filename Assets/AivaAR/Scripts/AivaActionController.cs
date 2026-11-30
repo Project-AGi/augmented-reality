@@ -21,6 +21,11 @@ namespace Aiva.AivaAR
         private float _nextGlance;
         private float _glanceTarget;
         private float _glance;
+        private Transform _leftUpperArm;
+        private Transform _leftLowerArm;
+        private Transform _rightHand;
+        private Quaternion _leftRest;
+        private Quaternion _waveUpper;
         private Transform _rightUpperArm;
         private Transform _rightLowerArm;
         private Quaternion _upperRest;
@@ -46,10 +51,33 @@ namespace Aiva.AivaAR
             _head = _animator.GetBoneTransform(HumanBodyBones.Head);
             if (_chest != null) _chestRest = _chest.localRotation;
             if (_head != null) _headRest = _head.localRotation;
+            _leftUpperArm = _animator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+            _leftLowerArm = _animator.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+            _rightHand = _animator.GetBoneTransform(HumanBodyBones.RightHand);
             _rightUpperArm = _animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
             _rightLowerArm = _animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
-            if (_rightUpperArm != null) _upperRest = _rightUpperArm.localRotation;
+            // Aim using the imported bone directions, not assumed VRM bone axes.
+            if (_leftUpperArm != null && _leftLowerArm != null)
+            {
+                _leftRest = AimBone(_leftUpperArm, _leftLowerArm, new Vector3(-0.25f, -1f, 0f));
+                _leftUpperArm.localRotation = _leftRest;
+            }
+            if (_rightUpperArm != null && _rightLowerArm != null)
+            {
+                _upperRest = AimBone(_rightUpperArm, _rightLowerArm, new Vector3(0.25f, -1f, 0f));
+                _rightUpperArm.localRotation = _upperRest;
+                _waveUpper = AimBone(_rightUpperArm, _rightLowerArm, new Vector3(0.8f, 0.6f, 0f));
+            }
             if (_rightLowerArm != null) _lowerRest = _rightLowerArm.localRotation;
+        }
+
+        private Quaternion AimBone(Transform bone, Transform child, Vector3 modelDirection)
+        {
+            var current = bone.localRotation * child.localPosition;
+            var desired = bone.parent.InverseTransformDirection(_model.TransformDirection(modelDirection.normalized));
+            if (current.sqrMagnitude < 0.000001f || desired.sqrMagnitude < 0.000001f)
+                return bone.localRotation;
+            return Quaternion.FromToRotation(current, desired) * bone.localRotation;
         }
 
         private void LateUpdate()
@@ -116,14 +144,17 @@ namespace Aiva.AivaAR
 
         private IEnumerator WaveRoutine()
         {
-            var raisedUpper = _upperRest * Quaternion.Euler(-15f, 10f, -105f);
-            var raisedLower = _lowerRest * Quaternion.Euler(0f, -15f, -45f);
-            yield return RotateBones(_upperRest, raisedUpper, _lowerRest, raisedLower, 0.45f);
+            var raisedUpper = _waveUpper;
+            yield return RotateBones(_upperRest, raisedUpper, _lowerRest, _lowerRest, 0.45f);
+            var raisedLower = _rightHand != null
+                ? AimBone(_rightLowerArm, _rightHand, new Vector3(0.2f, 1f, 0f))
+                : _lowerRest;
+            yield return RotateBones(raisedUpper, raisedUpper, _lowerRest, raisedLower, 0.3f);
 
             for (var wave = 0; wave < 3; wave++)
             {
-                var a = raisedLower * Quaternion.Euler(0f, 0f, -18f);
-                var b = raisedLower * Quaternion.Euler(0f, 0f, 18f);
+                var a = _rightHand != null ? AimBone(_rightLowerArm, _rightHand, new Vector3(-0.15f, 1f, 0f)) : raisedLower;
+                var b = _rightHand != null ? AimBone(_rightLowerArm, _rightHand, new Vector3(0.5f, 1f, 0f)) : raisedLower;
                 yield return RotateBones(raisedUpper, raisedUpper, a, b, 0.18f);
                 yield return RotateBones(raisedUpper, raisedUpper, b, a, 0.18f);
             }

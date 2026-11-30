@@ -66,6 +66,30 @@ namespace Aiva.AivaAR
             _instance.transform.localScale = Vector3.one;
             _instance.EnableUpdateWhenOffscreen();
             _instance.ShowMeshes();
+            // Normalise the imported VRM to a human-sized avatar using its humanoid bones.
+            var animator = _instance.GetComponent<Animator>();
+            if (animator != null && animator.isHuman)
+            {
+                var head = animator.GetBoneTransform(HumanBodyBones.Head);
+                var leftFoot = animator.GetBoneTransform(HumanBodyBones.LeftFoot);
+                var rightFoot = animator.GetBoneTransform(HumanBodyBones.RightFoot);
+                if (head != null && (leftFoot != null || rightFoot != null))
+                {
+                    var foot = leftFoot != null && rightFoot != null
+                        ? (leftFoot.position + rightFoot.position) * 0.5f
+                        : (leftFoot != null ? leftFoot.position : rightFoot.position);
+                    var headToFoot = Vector3.Distance(head.position, foot);
+                    if (headToFoot > 0.001f)
+                    {
+                        _instance.transform.localScale = Vector3.one * (1.48f / headToFoot);
+                        foot = leftFoot != null && rightFoot != null
+                            ? (leftFoot.position + rightFoot.position) * 0.5f
+                            : (leftFoot != null ? leftFoot.position : rightFoot.position);
+                        var localFoot = parent.InverseTransformPoint(foot);
+                        _instance.transform.localPosition -= new Vector3(0f, localFoot.y, 0f);
+                    }
+                }
+            }
             Loaded?.Invoke(_instance.gameObject);
         }
 

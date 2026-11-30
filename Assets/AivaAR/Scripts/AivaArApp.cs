@@ -135,6 +135,10 @@ namespace Aiva.AivaAR
             UpdateMouth();
             UpdateFloorIndicators();
             UpdatePlaneStatus();
+            if (_anchor != null && !_planeManager.enabled && !_placing)
+                _status = ARSession.state == ARSessionState.SessionTracking && _anchor.trackingState == TrackingState.Tracking
+                    ? "AIVA placed. Move slowly to keep tracking stable."
+                    : "Tracking is limited. Move slowly and point at textured surroundings.";
 
             if (_addressKeyboard != null) return;
             if (Touch.activeTouches.Count == 0 || Touch.activeTouches[0].phase != TouchPhase.Began) return;
